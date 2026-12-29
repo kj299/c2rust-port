@@ -293,6 +293,37 @@ echo "----- module 9 (cJSON_Utils): pointer / patch / merge / sort differentials
 cp "$HERE/reports/utils-pointer.json" "$HERE/reports/utils-patch.json"
 cp "$HERE/reports/utils-pointer.json" "$HERE/reports/utils-sort.json"
 
+echo "===== 3b. scaling — time and memory grow no faster than declared ====="
+# LESSONS #70: the differential compares answers, and two of this port's worst
+# defects were costs (LESSONS #57, #67). One run per size axis of the input; the
+# exponent is what THREAT-MODEL.md declares, and C's own is a second bound.
+scale() { # MODE AXIS SIZES TIME_EXP [scale_check args...]; quiet unless it fails
+  local mode="$1" axis="$2" sizes="$3" exp="$4" log; shift 4
+  log="$("$PY" "$KIT/harnesses/scaling/scale_check.py" \
+      --gen "$PY '$HERE/oracle/gen_scale.py' $axis {n} > {input}" \
+      --cmd "'$RUST_DRIVER' $mode < {input}" \
+      --sizes "$sizes" --time-exp "$exp" --mem-exp 1 --timeout 30 "$@" 2>&1)" \
+    || { echo "$log"; echo "FAIL  scaling: $mode over $axis"; exit 1; }
+  echo "ok   $mode over $axis: $(grep -m1 'time ' <<<"$log" | sed 's/  (.*//; s/^ *//')"
+}
+c() { echo "--oracle-cmd"; echo "'$HERE/oracle/cjson_oracle' $1 < {input}"; }
+mapfile -t C_PRINT < <(c print-unformatted); mapfile -t C_MINIFY < <(c minify)
+mapfile -t C_SORT < <(c sort); mapfile -t C_PATCH < <(c patch); mapfile -t C_DUPEQ < <(c dup-eq)
+scale print-unformatted items  125000,500000,2000000    1 "${C_PRINT[@]}"
+scale print-unformatted string 1000000,4000000,16000000 1 "${C_PRINT[@]}"
+scale print-unformatted keys   75000,300000,1200000     1 "${C_PRINT[@]}"
+scale minify            spaces 4000000,16000000,64000000 1 "${C_MINIFY[@]}"
+scale sort              keys   25000,100000,400000      1 "${C_SORT[@]}"
+scale patch             ops    10000,40000,160000       1 "${C_PATCH[@]}"
+scale dup-eq            items  75000,300000,1200000     1 "${C_DUPEQ[@]}"
+# Quadratic in the keys of one object, as C is: each key is found by a scan.
+# Declared, not fixed; THREAT-MODEL.md says what it costs. The tolerance is wide
+# because the port fits n^2.2 and C n^1.8 over these sizes, and narrow enough
+# that a cubic compare fails.
+scale dup-eq            keys   1000,3000,9000           2 "${C_DUPEQ[@]}" --tolerance 0.7
+# No C here: its cJSON_Compare is exponential in this nesting (LESSONS #67).
+scale dup-eq            nested 750,3000,12000           1
+
 echo "===== 4. diff-fuzz — differential fuzzing, Rust vs C ====="
 mkdir -p "$HERE/reports/fuzz"
 # The CORRECTED oracle — the vendored C with its known defects fixed. Built
@@ -555,6 +586,7 @@ FUZZ_SECONDS="${FUZZ_SECONDS:-60}"
 if cargo +nightly fuzz --version >/dev/null 2>&1; then
   ( cd "$HERE/rust/fuzz"
     "$PY" seed_corpus.py "$HERE/oracle" .
+    cargo +nightly fuzz build   # every target compiles before any runs (LESSONS #74)
     targets="$(cargo +nightly fuzz list)"
     [ -n "$targets" ] || { echo "FAIL  cargo-fuzz: no targets in rust/fuzz"; exit 1; }
     for t in $targets; do
@@ -649,6 +681,10 @@ echo "===== 6. progress — the ladder must be EARNED from this run's reports ==
 # scratch copy seeded at `ported` — every module must climb to unsafe_audited
 # from the reports this run just produced, or the gate fails (LESSONS #24: a
 # claim must not outlive the evidence that earned it).
+# ...and the table must list the port: a source file no module claims is gated by
+# no rung here, and nothing else would say so (LESSONS #73).
+"$PY" "$KIT/harnesses/progress/progress.py" --file "$HERE/progress.json" \
+    drift --src "$HERE/rust/crates"
 REPLAY="$(mktemp -d)/progress-replay.json"
 "$PY" -c "
 import json, sys

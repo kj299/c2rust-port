@@ -118,7 +118,8 @@
     "expect_rc": 0,
     "mods": [
       "utils-pointer"
-    ]
+    ],
+    "silent": true
   },
   {
     "name": "u-findptr-escaped",
