@@ -16,6 +16,12 @@ semantic-comparison stage, not build time — "it builds" tells you almost nothi
    critically — malformed/hostile inputs and **every integer boundary**
    (`INT_MAX`/`CHAR_MAX`, off-by-one indices, empty buffers): the UB shapes a rewrite
    must handle better than C.
+   Leave each option out once, vary every flag the harness always passes, pin
+   the data files for both sides, and keep shared fixtures stateless
+   (LESSONS #75; `porting-kit/MATRIX-CHECKLIST.md`, "What every case shares").
+   Where the oracle is a C function lifted into a harness, **paste it, never
+   retype it**: a retyped one lost a guard, and port and oracle then agreed on
+   the wrong answer.
 3. **Capture + version the golden corpus**, flagging oracle nondeterminism so you
    normalize it instead of enshrining it:
    `python3 porting-kit/harnesses/golden/golden.py capture --oracle <c-bin> --matrix <m> --corpus <dir>`
@@ -50,7 +56,10 @@ semantic-comparison stage, not build time — "it builds" tells you almost nothi
 7. **Wire the differential** (used per module in `porting-kit-module`):
    `python3 porting-kit/harnesses/differential/diff_run.py --oracle <c> --rust <rust> --matrix <m> --ledger DIVERGENCES.md`
    The verdict is stdout **and** exit code; a per-case timeout is the liveness
-   backstop (a hang isn't UB, so sanitizers miss it).
+   backstop (a hang isn't UB, so sanitizers miss it). Exit 1 means they differ;
+   exit 2 means nothing was judged. A case both sides answer with silence fails
+   unless it says `silent` (LESSONS #72), and `--fixture-check CMD` proves the
+   fixture was up from the first case to the last.
 8. **For a C-ABI library** (no CLI), use the function-level differential instead of
    (or alongside) the executable one: fill `porting-kit/harnesses/cando/driver.template.c`
    and `driver.template.rs` (thin dispatch: argv → one library call → canonical

@@ -51,7 +51,7 @@ oracle is at gate 2 of 6, not done.
 2. **No UB:** `bash porting-kit/harnesses/sanitizers/run_sanitizers.sh all .`
    (`all` = Miri + ASan; rustc has no UBSan, so the `ubsan` mode runs Miri. Run
    `tsan` explicitly for threaded code — the class that hides the hang bugs.)
-3. **No panic on input:** `cargo fuzz list` then a 60s smoke per target. Any crash blocks.
+3. **No panic on input:** `cargo +nightly fuzz list` then a 60s smoke per target. Any crash blocks.
 4. **Clean supply chain:** `bash porting-kit/harnesses/supply-chain/run_supply_chain.sh .`
    (`cargo audit` + `cargo deny`: no advisories, licenses allow-listed, crates.io-only.)
 5. **No silent drift:** the differential shows MATCH or a ledgered divergence
@@ -67,7 +67,13 @@ oracle is at gate 2 of 6, not done.
    (a copy, a missed release build, bounds checks in a hot loop), not "the cost of Rust".
    A spawn-dominated case is reported UNMEASURABLE (give it a real workload), never a
    false pass.
-8. **CI hygiene** (LESSONS #5): confirm each language/subtree's CI is path-scoped so
+   **Cost bounded:** each §2b row of `THREAT-MODEL.md` has a
+   `python3 porting-kit/harnesses/scaling/scale_check.py` run in the gate, and it
+   passes (LESSONS #70, `RESOURCE-BOUNDS.md`). A ratio at one size cannot see a
+   quadratic.
+8. **CI ran at all** (LESSONS #74): a merged commit with no check run has no
+   verdict. List the commits since the last audit and the check runs on each.
+   **CI hygiene** (LESSONS #5): confirm each language/subtree's CI is path-scoped so
    unrelated changes don't trigger heavyweight jobs or leave PRs misleadingly
    "unstable"; see `porting-kit/harnesses/ci/porting-ci.template.yml`.
 

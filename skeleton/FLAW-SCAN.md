@@ -17,6 +17,9 @@ windowed local patterns: use-after-free, double-free and uninitialized read
 preconditions, type confusion, undefined behavior in arithmetic, or anything
 requiring the code to actually run.
 
+The scanner prints how many files it read, and refuses to report on none
+(LESSONS #69). Check that number against the tree.
+
 > **Reach:** `<N>` files, `<M>` lines, categories `<...>`. Findings below are
 > *by this method over this code* — the absence of a finding is not the absence
 > of a flaw.

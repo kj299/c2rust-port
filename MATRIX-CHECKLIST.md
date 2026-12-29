@@ -76,6 +76,39 @@ step 2 that step 5 masks is invisible to a final-state comparison.
   Give what it makes names nothing else uses, undo it in the harness's
   `finally`, and judge a new fixture by the whole matrix, never by its own cases.
 
+- **Two programs that see nothing agree** (LESSONS #72). `diff_run.py` fails a
+  case on which both sides printed nothing, unless the case says `silent = true`
+  or expects the exit code of a refusal (`expect_rc`). When the cases need a
+  server, a mount or a file to be there, give `--fixture-check CMD`: it runs
+  before the first case and after the last.
+
+## What every case shares
+
+Each of these is from the nmap line (LESSONS #75): a value that no case varies,
+or that nobody saw was an input.
+
+- **A default is a case.** For each option, one row leaves it out. nmap-rs
+  scanned the TCP port list under `-sU` for milestones, because every row passed
+  `-p`.
+- **A flag the harness always passes is a column with one value.** List them in
+  the wrapper scripts too, and add the run without each.
+- **Pin the data files, for both sides.** A tool that reads a database is a
+  function of it; two versions of one file looked like a sorting bug.
+- **Compare what the tool found, not what its data file says about it,** where
+  the two sides must ship different versions of the data.
+- **A fixture answers the 17th case as it did the first.** Nothing with a queue,
+  a connection limit or a counter may fill as cases run: drain it, or restart it.
+- **A golden may hold only facts true on every host.** Not how many addresses
+  `localhost` has, nor whether IPv6 is up. Say in the generator what the host
+  must have.
+- **A port that prints less than the C** is compared through a projection of
+  both outputs, and the fields left out are listed, so they are not read as
+  checked.
+- **Feed the sanitized oracle truncated input.** A corpus is built inside what
+  the C defines, so nothing in it ends one byte early unless a case was written to.
+- **When a C defect is ledgered, search the older goldens for it.** One may have
+  recorded the undefined answer before anybody knew that it was undefined.
+
 ## Where the matrix runs out
 
 The matrix holds the cases someone thought of. Fuzz the same inputs into the
@@ -113,7 +146,9 @@ exercises each.
 
 Mutate the rules the cases are for (LESSONS #58): one plausible wrong version of
 each, committed as a mutants file beside the cases and run with
-`harnesses/port-mutation/mutate_port.py`. Every mutant must be KILLED. A
+`harnesses/port-mutation/mutate_port.py`. Every mutant must be KILLED. HUNG
+(only a timeout noticed) and WRONG-CASE (a gate failed, but not on what the
+mutant's `expect` names) are not kills (LESSONS #71). A
 survivor is a case that checks nothing; an edit that does not apply, or a mutant
 left in place, is refused by the harness rather than read as a result, and a run
 killed outright leaves a journal that `--restore` undoes. Run `--apply-only` on

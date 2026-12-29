@@ -235,6 +235,83 @@ MUTATIONS = [
      "why": "every scanf match is judged prose and skipped: scanf(\"%s\") goes silent",
      "cmd": ["harnesses/c-flaw-scan/scan_c_flaws.py", "--self-test"]},
 
+    # From the 2026-12-29 retrospective across the lsof and nmap ports. First,
+    # what the scanner reads (LESSONS #69): a file it skips is reported clean.
+    {"gate": "c-flaw-scan-nothing-read", "file": "harnesses/c-flaw-scan/scan_c_flaws.py",
+     "old": '    if not files:\n        return (f"read 0',
+     "new": '    if False:\n        return (f"read 0',
+     "why": 'a scan that read no file reports 0 flaws and passes',
+     "cmd": ["harnesses/c-flaw-scan/scan_c_flaws.py", "--self-test"]},
+
+    {"gate": "c-flaw-scan-cplusplus", "file": "harnesses/c-flaw-scan/scan_c_flaws.py",
+     "old": 'C_SOURCE_EXTS = (".c", ".h", ".cc", ',
+     "new": 'C_SOURCE_EXTS = (".c", ".h", ',
+     "why": "a C++ codebase's .cc files are not read",
+     "cmd": ["harnesses/c-flaw-scan/scan_c_flaws.py", "--self-test"]},
+
+    {"gate": "c-flaw-scan-rules", "file": "harnesses/c-flaw-scan/scan_c_flaws.py",
+     "old": '    for rule in _RULES:',
+     "new": '    for rule in ():',
+     "why": 'the API-contract and arithmetic rules never run',
+     "cmd": ["harnesses/c-flaw-scan/scan_c_flaws.py", "--self-test"]},
+
+    # Cost (LESSONS #70), and the ways a run can judge none.
+    {"gate": "scaling", "file": "harnesses/scaling/scale_check.py",
+     "old": '    if time_exp is not None and port["time_exp"] > time_exp + tol:',
+     "new": '    if False:',
+     "why": 'a quadratic port passes a declared linear bound',
+     "cmd": ["harnesses/scaling/scale_check.py", "--self-test"]},
+
+    {"gate": "scaling-unmeasurable", "file": "harnesses/scaling/scale_check.py",
+     "old": '        fails.append(f"UNMEASURABLE: the largest run',
+     "new": '        print(f"UNMEASURABLE: the largest run',
+     "why": 'a run lost in start-up noise passes as within its bound',
+     "cmd": ["harnesses/scaling/scale_check.py", "--self-test"]},
+
+    # What is not a kill (LESSONS #71).
+    {"gate": "port-mutation-hang", "file": "harnesses/port-mutation/mutate_port.py",
+     "old": '           and (rc != TIMEOUT_CODE or mutant.get("hang", False))]',
+     "new": '           ]',
+     "why": 'a gate that only ran out of time counts as a kill',
+     "cmd": ["harnesses/port-mutation/mutate_port.py", "--self-test"]},
+
+    {"gate": "port-mutation-expect", "file": "harnesses/port-mutation/mutate_port.py",
+     "old": '    named = [g for g in red if want is None or',
+     "new": '    named = [g for g in red if True or',
+     "why": 'any red gate counts, not the case the mutant is evidence for',
+     "cmd": ["harnesses/port-mutation/mutate_port.py", "--self-test"]},
+
+    # Two programs that see nothing agree (LESSONS #72).
+    {"gate": "diff-silent", "file": "harnesses/differential/diff_run.py",
+     "old": '        if r["silent"] and not case.get("silent", False) and not rejects:',
+     "new": '        if False:',
+     "why": 'two silent sides MATCH whatever they were meant to look at',
+     "cmd": ["harnesses/differential/diff_run.py", "--self-test"]},
+
+    {"gate": "diff-could-not-judge", "file": "harnesses/differential/diff_run.py",
+     "old": '        print(e.code, file=sys.stderr)\n        rc = 2',
+     "new": '        print(e.code, file=sys.stderr)\n        rc = 1',
+     "why": 'a refusal exits 1, which a mutation runner reads as a kill',
+     "cmd": ["harnesses/differential/diff_run.py", "--self-test"]},
+
+    {"gate": "progress-drift", "file": "harnesses/progress/progress.py",
+     "old": '           for rel, mod in sorted(found.items()) if not owned(rel, mod)]',
+     "new": '           for rel, mod in sorted(found.items()) if False]',
+     "why": 'a source file no module claims is not reported (LESSONS #73)',
+     "cmd": ["harnesses/progress/progress.py", "--self-test"]},
+
+    {"gate": "threat-model-bounds", "file": "harnesses/threat-model/check_threat_model.py",
+     "old": '    ("resource bounds", re.compile(r"resource\\s+bound", re.I)),\n',
+     "new": '',
+     "why": 'a threat model that declares no resource bound passes (LESSONS #70)',
+     "cmd": ["harnesses/threat-model/check_threat_model.py", "--self-test"]},
+
+    {"gate": "kit-copies", "file": "harnesses/lessons/check_copies.py",
+     "old": 'for n in sorted(want - set(seen))]',
+     "new": 'for n in ()]',
+     "why": 'a lesson a vendored copy learned is dropped without a word (LESSONS #77)',
+     "cmd": ["harnesses/lessons/check_copies.py", "--self-test"]},
+
     # LESSONS #31: proving a gate REFUSES says nothing about whether the port
     # ever CALLS it. Three declared controls were unwired at cutover and all
     # three passed this sweep.

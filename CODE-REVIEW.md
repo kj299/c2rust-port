@@ -129,16 +129,16 @@ lines to `SELF_TEST_C`.
 
 ```yaml
 - run: |
-    for t in $(cargo fuzz list 2>/dev/null); do
-      cargo fuzz run "$t" -- -max_total_time=60
+    for t in $(cargo +nightly fuzz list 2>/dev/null); do
+      cargo +nightly fuzz run "$t" -- -max_total_time=60
     done
 ```
 
-If the repo has no `fuzz/` directory (or `cargo fuzz list` fails — stderr is
+If the repo has no `fuzz/` directory (or `cargo +nightly fuzz list` fails — stderr is
 discarded and a command-substitution failure doesn't trip `-e` here), the loop body
 never runs and the job is green. "No panic on input" is one of the six
 non-negotiable gates; this lets it not exist while reporting green. **Fix:**
-`targets=$(cargo fuzz list); test -n "$targets"` and fail with a clear message when
+`targets=$(cargo +nightly fuzz list); test -n "$targets"` and fail with a clear message when
 empty (or make zero-targets an explicit, documented opt-out).
 
 ### H6. CI template: sanitizers job is missing the `rust-src` component

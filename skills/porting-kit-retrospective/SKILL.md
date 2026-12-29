@@ -19,7 +19,8 @@ A port that ships without this wastes its most valuable output.
 1. **Reconstruct from artifacts** the way `RETROSPECTIVE-lsof.md` was built: lean on git
    history — especially commit *sequences* where a message says "the real fix"
    (higher signal than reverts), churn per file (time-sink proxy), the final
-   `progress.json`, and the `DIVERGENCES.md` entries.
+   `progress.json`, and the `DIVERGENCES.md` entries. Read the port's own backlog
+   and notes too: a lesson written only there reaches no other port (LESSONS #77).
 2. **Diff lived experience against `PLAYBOOK.md`.** Per phase: did entry/exit criteria
    match reality? Was a gate missing that would have caught a bug earlier? Did any
    harness misfire, over-report, or get skipped (a skipped control is a broken
@@ -44,6 +45,10 @@ A port that ships without this wastes its most valuable output.
    hears of them. `cmp` each shared file under `harnesses/` and `skills/`; for each
    difference that is not just renumbered citations, bring the fix back or send
    this kit's fix out, and re-probe it against the destination's own structure.
+   Do it for **every** copy `harnesses/lessons/COPIES.toml` names, and give each
+   lesson the copy learned a disposition there:
+   `python3 porting-kit/harnesses/lessons/check_copies.py --copy NAME=PATH`
+   fails until each has one (LESSONS #77).
    Full procedure: `PROMPTS/90-retrospective.md` step 4c.
 5. **Commit the kit changes separately** from the port, each message explaining which
    failure it prevents next time.

@@ -1,0 +1,95 @@
+# Every copy of this kit that a port vendors, and what became of each lesson the
+# copy learned on its own (LESSONS #77). `check_copies.py` holds it to its form in
+# check-kit, and to the copy itself when given one:
+#
+#     harnesses/lessons/check_copies.py --copy nmap=../nmap/porting-kit
+#
+# `shared` is the last entry both logs have in common; `last` the newest entry
+# read there, at `commit`. Each entry after `shared` gets one disposition:
+#   here LESSONS #N   brought back, recorded by that entry
+#   have LESSONS #N   this kit had learned it already
+#   n/a: why          cannot apply here
+#   deferred: why     applies, not done; the open list `--open` prints
+# The key is the copy's own entry number, or a range of them.
+
+[[copy]]
+name = "lsof"
+repo = "kj299/lsof"
+path = "porting-kit"
+commit = "a5623d0644f1b8f8ede4a3007497899b775377aa"
+read = 2026-12-29
+shared = 5
+last = 91
+
+[copy.lessons]
+"006-086" = "have LESSONS #45 to #63: compared there, before this file existed, and not itemized"
+"087" = "have LESSONS #55"
+"088" = "n/a: about two of lsof's own platform backends sharing a dialect name"
+"089" = "have LESSONS #65"
+"090" = "have LESSONS #61: the same rule; the option ledger it broke exists only there"
+"091" = "have LESSONS #47"
+
+[[copy]]
+name = "nmap"
+repo = "kj299/nmap"
+path = "porting-kit"
+commit = "1bd57bf823814842556f170cdcc9ceae6061fd8a"
+read = 2026-12-29
+shared = 5
+last = 59
+
+[copy.lessons]
+"006" = "here LESSONS #69"
+"007" = "here LESSONS #75"
+"008" = "here LESSONS #76"
+"009" = "here LESSONS #76"
+"010" = "here LESSONS #76"
+"011" = "here LESSONS #72"
+"012" = "here LESSONS #76"
+"013" = "here LESSONS #75"
+"014" = "here LESSONS #76"
+"015" = "have LESSONS #33 and LESSONS #62"
+"016" = "here LESSONS #74, after LESSONS #68"
+"017" = "here LESSONS #76"
+"018" = "here LESSONS #76"
+"019" = "here LESSONS #77"
+"020" = "here LESSONS #75"
+"021" = "here LESSONS #73"
+"022" = "have LESSONS #7"
+"023" = "here LESSONS #74"
+"024" = "deferred: sharding the fuzz job by target; no port here has enough targets to need it"
+"025" = "here LESSONS #74"
+"026" = "here LESSONS #74"
+"027" = "here LESSONS #73"
+"028" = "here LESSONS #75"
+"029" = "here LESSONS #75"
+"030" = "here LESSONS #76"
+"031" = "deferred: an expiry on a ledger entry that abbreviates; a pinned fingerprint and LEDGER-STALE catch a change in it, not its age"
+"032" = "here LESSONS #69"
+"033" = "here LESSONS #76"
+"034" = "here LESSONS #75"
+"035" = "have LESSONS #24: the replay re-earns every rung the table claims"
+"036" = "deferred: an MSRV gate; no port here declares a minimum Rust version"
+"037" = "here LESSONS #76"
+"038" = "have LESSONS #58"
+"039" = "here LESSONS #76"
+"040" = "here LESSONS #70"
+"041" = "have LESSONS #60, extended by LESSONS #76"
+"042" = "here LESSONS #74, as a rule and a manual trigger; the checker is deferred with 052"
+"043" = "here LESSONS #76"
+"044" = "here LESSONS #71"
+"045" = "have LESSONS #24"
+"046" = "here LESSONS #77"
+"047" = "here LESSONS #75"
+"048" = "deferred: a tolerance scoped to named cases; normalize.py's rules still apply to a whole matrix"
+"049" = "have LESSONS #40"
+"050" = "here LESSONS #69"
+"051" = "here LESSONS #74"
+"052" = "deferred: nmap's ci_local.py, which proves the CI jobs ran on this commit, is 749 lines tied to its workflow"
+"053" = "here LESSONS #76"
+"054" = "here LESSONS #71"
+"055" = "here LESSONS #71"
+"056" = "here LESSONS #75"
+"057" = "here LESSONS #75"
+"058" = "here LESSONS #74"
+"059" = "here LESSONS #70"

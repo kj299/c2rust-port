@@ -11,6 +11,8 @@ A module's status is the highest gate it has cleared. "Done" = unsafe_audited.
   set    MODULE GATE [--add]        mark MODULE as having cleared GATE
                                     (unknown modules error unless --add)
   show   [--json]                   render the table
+  drift  --src DIR [DIR...]         fail if a source file under a crate's src/ is
+                                    claimed by no module of the table
   ingest [--diff-json|--lib-json|--fuzz-json|--sanitize-json|--unsafe-json FILE...]
                                     auto-advance a module's gate from a harness's
                                     --json report (report stem == module name);
@@ -19,7 +21,17 @@ A module's status is the highest gate it has cleared. "Done" = unsafe_audited.
                                     audit_unsafe→unsafe_audited; climbs
                                     multiple gates in one call
 
-Usage: progress.py [--file progress.json] {init,set,show,ingest} ...
+`drift` (LESSONS #73, from the nmap line's entries 021 and 027): every other
+command trusts the table's own list of modules, so a file nobody added is fully
+gated in none of them and missing from all. nmap's ten newest modules were never
+in its table. A file belongs to the module whose name ends in its path from
+src/ (`core::http::date` for src/http/date.rs), or to the one that names it
+under "files"; one that is no ported module says why under "not_modules":
+    "files": {"utils-patch": ["core/src/utils.rs"]},
+    "not_modules": {"core/src/modes.rs": "the driver's glue"}
+lib.rs and main.rs are never asked for; a mod.rs is covered by its children.
+
+Usage: progress.py [--file progress.json] {init,set,show,drift,ingest} ...
        (--file may be given before or after the subcommand)
 """
 from __future__ import annotations
@@ -97,6 +109,64 @@ def cmd_show(path, as_json):
     else:
         print(render(state))
     return 0
+
+
+def _sources(srcs):
+    """{path from its --src: module path} of each .rs file under a src/, except
+    crate roots, Cargo's src/bin, and any tree that carries a PROVENANCE.md
+    (vendored: nobody here ported it)."""
+    found, vendored = {}, []
+    for src in srcs:
+        for dirpath, dirs, files in os.walk(src):
+            if "PROVENANCE.md" in files:
+                vendored.append(dirpath)
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+            rel = os.path.relpath(dirpath, src).split(os.sep)
+            if "src" not in rel:
+                continue
+            inside = rel[rel.index("src") + 1:]
+            if inside[:1] == ["bin"]:
+                continue
+            for f in files:
+                if f.endswith(".rs") and (inside or f not in ("lib.rs", "main.rs")):
+                    parts = inside + ([] if f == "mod.rs" else [f[:-3]])
+                    found["/".join(rel + [f])] = "::".join(parts)
+    return found, sorted(vendored)
+
+
+def cmd_drift(path, srcs):
+    """Exit 1 if a source file is claimed by no module, or a claim names no
+    file; 2 if there was nothing to read."""
+    state = load(path)
+    mods = set(state["modules"])
+    files, excused = state.get("files", {}), state.get("not_modules", {})
+    found, vendored = _sources(srcs)
+    if not found or not mods:
+        print(f"error: {len(found)} source file(s) under {', '.join(srcs)} and {len(mods)} "
+              f"module(s) in {path}: a drift check over nothing cannot pass", file=sys.stderr)
+        return 2
+    named = {f for fs in files.values() for f in fs} | set(excused)
+
+    def owned(rel, mod):
+        return rel in named or any(
+            f"::{m}".endswith(f"::{mod}")
+            or (rel.endswith("/mod.rs") and f"::{mod}::" in f"::{m}") for m in mods)
+    bad = [f"UNTRACKED  {rel}: no module of the table claims it"
+           for rel, mod in sorted(found.items()) if not owned(rel, mod)]
+    bad += [f"STALE  {f}: the table names it, and it is not there"
+            for f in sorted(named - set(found))]
+    bad += [f"STALE  files.{m}: no such module in the table" for m in sorted(set(files) - mods)]
+    bad += [f"NO REASON  not_modules.{f}" for f, why in sorted(excused.items())
+            if not str(why).strip()]
+    for line in bad:
+        print(line)
+    for v in vendored:
+        print(f"not walked (it carries a PROVENANCE.md): {v}")
+    print(f"drift: {len(found)} source file(s), {len(bad)} problem(s), "
+          f"{len(excused)} excused as no module")
+    return 1 if bad else 0
 
 
 def _stem(jf):
@@ -536,6 +606,59 @@ def _self_test():
         check("an unreadable provenance timestamp fails closed",
               load(p4)["modules"]["mod"] == "ported"
               and "unreadable provenance timestamp" in buf.getvalue())
+    # LESSONS #73: a source file no module claims.
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory() as d:
+        crates, table = os.path.join(d, "crates"), os.path.join(d, "p.json")
+
+        def rs(rel):
+            os.makedirs(os.path.dirname(os.path.join(crates, rel)), exist_ok=True)
+            open(os.path.join(crates, rel), "w").close()
+
+        def drift(**state):
+            save(table, state)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = main(["drift", "--src", crates, "--file", table])
+            return rc, out.getvalue()
+        for rel in ("core/src/lib.rs", "cli/src/main.rs", "cli/src/bin/tool.rs",
+                    "core/src/parse.rs", "core/src/http/mod.rs", "core/src/http/date.rs",
+                    "core/tests/it.rs", "core/target/x/src/gen.rs"):
+            rs(rel)
+        full = {"parse": "ported", "core::http::date": "ported"}
+        rc, out = drift(modules=full)
+        check("drift: a table that names every file passes, and counts them",
+              rc == 0 and "3 source file(s), 0 problem(s)" in out)
+        rc, out = drift(modules={"parse": "ported"})
+        check("drift: an unclaimed file fails, by name, and so does its unclaimed mod.rs",
+              rc == 1 and "UNTRACKED  core/src/http/date.rs" in out
+              and "UNTRACKED  core/src/http/mod.rs" in out)
+        rc, out = drift(modules={"xparse": "ported", "core::http::date": "ported"})
+        check("drift: a name that merely ends in the same letters claims nothing",
+              rc == 1 and "UNTRACKED  core/src/parse.rs" in out)
+        base = {"modules": {"p1": "ported", "core::http::date": "ported"}}
+        check("drift: `files` claims a file for a module named otherwise",
+              drift(**base, files={"p1": ["core/src/parse.rs"]})[0] == 0)
+        check("drift: ...but not for a module the table lacks",
+              drift(**base, files={"gone": ["core/src/parse.rs"]})[0] == 1)
+        check("drift: `not_modules` excuses a file with a reason, and not without",
+              drift(**base, not_modules={"core/src/parse.rs": "glue"})[0] == 0
+              and drift(**base, not_modules={"core/src/parse.rs": " "})[0] == 1)
+        rc, out = drift(modules=full, not_modules={"core/src/old.rs": "glue"})
+        check("drift: a claim on a file that is gone is stale",
+              rc == 1 and "STALE  core/src/old.rs" in out)
+        rs("vend/src/x.rs")
+        open(os.path.join(crates, "vend", "PROVENANCE.md"), "w").close()
+        rc, out = drift(modules=full)
+        check("drift: a vendored tree is not walked, and that is said",
+              rc == 0 and "not walked" in out)
+        check("drift: an empty table, or no source at all, is exit 2",
+              cmd_drift(table, [os.path.join(d, "none")]) == 2 and drift(modules={})[0] == 2)
+        rs("core/src/net.rs")
+        check("drift: only a mod.rs is claimed by the modules under it",
+              drift(modules={**full, "core::net::tcp": "ported"})[0] == 1)
+
     print("\nself-test:", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -549,6 +672,8 @@ def main(argv=None):
     ps = sub.add_parser("set"); ps.add_argument("module"); ps.add_argument("gate")
     ps.add_argument("--add", action="store_true", help="allow creating a module not seeded by init")
     psh = sub.add_parser("show"); psh.add_argument("--json", action="store_true")
+    pd = sub.add_parser("drift")
+    pd.add_argument("--src", nargs="+", required=True, help="the crates/ directory (or several)")
     pg = sub.add_parser("ingest")
     pg.add_argument("--unsafe-json", nargs="+", default=[], help="audit_unsafe.py --json → unsafe_audited")
     pg.add_argument("--diff-json", nargs="+", default=[], help="diff_run.py --json → differential")
@@ -563,7 +688,7 @@ def main(argv=None):
     # Accept --file AFTER the subcommand too (the natural paste order, and the
     # order the docstring shows). SUPPRESS keeps a pre-subcommand --file (or
     # the top-level default) intact when the flag isn't repeated here.
-    for sp in (pi, ps, psh, pg):
+    for sp in (pi, ps, psh, pd, pg):
         sp.add_argument("--file", default=argparse.SUPPRESS,
                         help="state file (default progress.json)")
     args = ap.parse_args(argv)
@@ -576,6 +701,8 @@ def main(argv=None):
         return cmd_set(args.file, args.module, args.gate, args.add)
     if args.cmd == "show":
         return cmd_show(args.file, args.json)
+    if args.cmd == "drift":
+        return cmd_drift(args.file, args.src)
     if args.cmd == "ingest":
         return cmd_ingest(args.file, args.unsafe_json, args.diff_json, args.lib_json,
                           args.fuzz_json, sanitize_jsons=args.sanitize_json,

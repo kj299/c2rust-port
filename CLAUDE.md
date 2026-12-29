@@ -40,6 +40,7 @@ A module that compiles and matches the oracle is at step 2 of 6, not done.
 | no panic on input | `harnesses/fuzz/` (cargo-fuzz) |
 | clean deps | `harnesses/supply-chain/run_supply_chain.sh` |
 | no silent drift | `harnesses/differential/diff_run.py` + `DIVERGENCES.md` |
+| cost grows no faster than declared | `harnesses/scaling/scale_check.py` — one run per size axis (`RESOURCE-BOUNDS.md`), **hard fail** |
 | don't re-port a vuln | `harnesses/c-flaw-scan/scan_c_flaws.py` — **re-run every gate**, not once at Phase 0 |
 | threat model filled in | `harnesses/threat-model/check_threat_model.py THREAT-MODEL.md` — **hard fail** |
 | every public API entry point gated | `harnesses/api-coverage/check_api.py --header <h> --manifest API-COVERAGE.md` — **hard fail** |

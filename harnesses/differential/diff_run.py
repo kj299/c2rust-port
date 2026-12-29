@@ -26,6 +26,14 @@ Matrix (TOML or JSON): a list of cases, each with a name and argv, e.g.
   # optional: stdin = "...", env = {FOO="bar"}, timeout = 10,
   #           keep_whitespace = true, cwd = "/some/dir"
 
+A case where neither side prints anything compared an exit code and nothing
+else, which is also what both sides do when the thing they were to look at is
+gone: the lsof line's fixtures slept ten minutes, a slow run took twelve, and
+from then on both binaries found nothing and agreed (LESSONS #72). So such a
+case is SILENT, which fails, unless it says `silent = true`, or gives a nonzero
+`expect_rc` that both sides returned (a declared rejection). One that says
+`silent = true` and prints is NOT-SILENT, which fails too: the key asserts.
+
 `cwd` is the directory both binaries start in (relative to where this harness
 runs), for a case whose argument is a relative path: how a tool spells and
 resolves `mnt`, `./x` or `.` is behavior, and a matrix that can only name
@@ -33,7 +41,7 @@ absolute paths cannot reach it (LESSONS #56). A `cwd` that is not a directory is
 an infra error, not a divergence.
 
 A case may carry only the keys some harness reads: the above, `stdin_b64`,
-golden.py's `expect_rc` / `expect_contains` / `expect_absent`, and `mods`
+`silent`, golden.py's `expect_rc` / `expect_contains` / `expect_absent`, and `mods`
 (PLAYBOOK Phase 4). Any other key is refused, since a misspelt one would be
 ignored and the case would MATCH without the check it names (LESSONS #54).
 
@@ -63,12 +71,21 @@ nondeterministic noise there — opt in per port).
 Usage:
   diff_run.py --oracle PATH --rust PATH --matrix FILE [--ledger DIVERGENCES.md]
               [--sort] [--mask-numbers] [--ignore-exit] [--with-stderr]
-              [--rules FILE] [--json]
+              [--rules FILE] [--fixture-check CMD] [--json]
   diff_run.py --self-test
 
+  --fixture-check CMD  a shell command that exits 0 while whatever the cases
+      observe (a server, a process, a mounted tree) is up. Run before the first
+      case and after the last; a failure either time is exit 2 and no verdicts,
+      because a dead fixture makes two programs agree (LESSONS #72).
+
 Exit: 0 = all match or all divergences are ledgered; 1 = unexplained divergence,
-any TIMEOUT, or a LEDGER-STALE case (a ledgered divergence that stopped occurring
-— a ledger ASSERTS a divergence, it does not license a silent MATCH).
+any TIMEOUT, a SILENT or NOT-SILENT case, or a LEDGER-STALE case (a ledgered
+divergence that stopped occurring — a ledger ASSERTS a divergence, it does not
+license a silent MATCH); 2 = could not judge: a usage error, a matrix, ledger or
+binary that cannot be used, a dead fixture, or a crash of this harness. A 2 is
+never a divergence, so a caller that counts divergences (mutate_port.py's
+`infra`) must not read one as a kill (LESSONS #72).
 """
 from __future__ import annotations
 
@@ -80,11 +97,49 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import normalize as N  # noqa: E402
+
+
+def run_cli(main):
+    """Run a judging harness's `main` and exit with its status, or 2 when it
+    could not judge: a refusal (`sys.exit("error: ...")`, which Python turns
+    into 1) or a crash. Exit 1 means "I compared, and they differ", and a
+    caller acts on it, so nothing else may use it (LESSONS #72)."""
+    try:
+        rc = main()
+    except SystemExit as e:
+        if not isinstance(e.code, str):
+            raise
+        print(e.code, file=sys.stderr)
+        rc = 2
+    except Exception:  # noqa: BLE001 - the point is that no crash reads as a verdict
+        traceback.print_exc()
+        rc = 2
+    sys.exit(rc)
+
+
+def require_binary(path, label):
+    """Refuse a `path` that cannot be run, before any case is: a directory has
+    the execute bit, so `-x` accepts one, and what follows is a crash, or empty
+    output read as a divergence, two layers from the mistake (LESSONS #72, the
+    nmap line's entry 011). A bare name is looked up on PATH, as run_one does."""
+    found = path if os.sep in path else shutil.which(path)
+    if not found or not os.path.exists(found):
+        sys.exit(f"error: {label} binary not found: {path}")
+    if not os.path.isfile(found) or not os.access(found, os.X_OK):
+        sys.exit(f"error: {label} is not an executable file: {path}")
+
+
+def fixture_alive(cmd):
+    """Does --fixture-check's command say the fixture is up?"""
+    return subprocess.run(cmd, shell=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL).returncode == 0
 
 
 def _validate_matrix(cases):
@@ -112,6 +167,8 @@ def _validate_matrix(cases):
         # are refused, so a layout case cannot pass on a typo.
         if "keep_whitespace" in case and not isinstance(case["keep_whitespace"], bool):
             sys.exit(f"error: case {name!r} has a non-boolean `keep_whitespace`")
+        if "silent" in case and not isinstance(case["silent"], bool):
+            sys.exit(f"error: case {name!r} has a non-boolean `silent`")
         if "stdin_b64" in case:
             if case.get("stdin"):
                 sys.exit(f"error: case {name!r} sets both `stdin` and `stdin_b64` — "
@@ -131,7 +188,7 @@ def _validate_matrix(cases):
 # nothing would say so (LESSONS #54). lib_diff.py's vectors have their own
 # schema and do not come through here.
 _CASE_KEYS = frozenset({"name", "args", "stdin", "stdin_b64", "env", "timeout", "cwd",
-                        "keep_whitespace", "expect_rc", "expect_contains",
+                        "keep_whitespace", "silent", "expect_rc", "expect_contains",
                         "expect_absent", "mods"})
 
 
@@ -397,6 +454,7 @@ def compare_one(name, oracle_bin, rust_bin, case, known, sort, mask_numbers,
         "name": name, "verdict": verdict,
         "oracle_rc": o_rc, "rust_rc": r_rc, "exit_match": exit_match,
         "timed_out": {"oracle": o_to, "rust": r_to},
+        "silent": not (o_out + r_out + o_e + r_e),   # stderr counts only if compared
         "fingerprint": None if clean else fp[:12],
         "fingerprint_full": None if clean else fp,
         "pinned": pin is not None,
@@ -407,9 +465,27 @@ def compare_one(name, oracle_bin, rust_bin, case, known, sort, mask_numbers,
 def compare(oracle_bin, rust_bin, matrix, ledger, sort, mask_numbers, ignore_exit=False,
             with_stderr=False, rules=None):
     known = load_ledger(ledger)
-    return [compare_one(case["name"], oracle_bin, rust_bin, case, known,
-                        sort, mask_numbers, ignore_exit, with_stderr, rules)
-            for case in matrix]
+    results = [compare_one(case["name"], oracle_bin, rust_bin, case, known,
+                           sort, mask_numbers, ignore_exit, with_stderr, rules)
+               for case in matrix]
+    for case, r in zip(matrix, results):
+        if r["verdict"] != "MATCH":
+            continue
+        # The matrix's rule, not compare_one's: a fuzzer's inputs are mostly
+        # rejected without a word, and that is no finding.
+        # A nonzero `expect_rc` both sides returned is a rejection the author
+        # declared; a dead fixture cannot turn an expected success into one.
+        rejects = case.get("expect_rc") not in (None, 0) and \
+            r["oracle_rc"] == r["rust_rc"] == case["expect_rc"]
+        if r["silent"] and not case.get("silent", False) and not rejects:
+            r["verdict"] = "SILENT"
+            r["diff"] = (f"neither side printed anything (both exit {r['oracle_rc']}): only "
+                         f"the exit code was compared. Is what the case observes up? If "
+                         f"silence is the behavior, say `silent = true`.\n")
+        elif case.get("silent", False) and not r["silent"]:
+            r["verdict"] = "NOT-SILENT"
+            r["diff"] = "the case says `silent = true`, and both sides print: remove the key.\n"
+    return results
 
 
 def main(argv=None):
@@ -423,6 +499,8 @@ def main(argv=None):
     ap.add_argument("--ignore-exit", action="store_true", help="don't treat an exit-code difference as a divergence")
     ap.add_argument("--with-stderr", action="store_true", help="also compare (normalized) stderr")
     ap.add_argument("--rules", help="per-project normalization rules file (.json/.toml); replaces the defaults")
+    ap.add_argument("--fixture-check", metavar="CMD",
+                    help="shell command that exits 0 while the cases' fixture is up")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
@@ -434,13 +512,23 @@ def main(argv=None):
         print("error: --oracle, --rust and --matrix are required", file=sys.stderr)
         return 2
 
+    require_binary(args.oracle, "--oracle")
+    require_binary(args.rust, "--rust")
     rules = N.load_rules(args.rules) if args.rules else None
-    results = compare(args.oracle, args.rust, load_matrix(args.matrix),
+    matrix = load_matrix(args.matrix)
+    if args.fixture_check and not fixture_alive(args.fixture_check):
+        sys.exit("error: --fixture-check failed before the first case: the fixture is not "
+                 "up, so nothing was compared")
+    results = compare(args.oracle, args.rust, matrix,
                       args.ledger, args.sort, args.mask_numbers, args.ignore_exit,
                       args.with_stderr, rules)
+    if args.fixture_check and not fixture_alive(args.fixture_check):
+        sys.exit("error: --fixture-check failed after the last case: the fixture died during "
+                 "the run, so no verdict below its death means anything and none is reported")
     unexplained = [r for r in results if r["verdict"] == "DIVERGE"]
     timeouts = [r for r in results if r["verdict"] == "TIMEOUT"]
     stale = [r for r in results if r["verdict"] == "LEDGER-STALE"]
+    silent = [r for r in results if r["verdict"] in ("SILENT", "NOT-SILENT")]
     if args.json:
         # Wrapped shape {provenance, results} so `progress.py ingest` can verify
         # the report is from THIS tree, not a stale or hand-authored one.
@@ -452,10 +540,12 @@ def main(argv=None):
             if r["verdict"] == "DIVERGE(ledgered)" and not r["pinned"]:
                 print(f"    (unpinned ledger entry — pin it as `- [x] {r['name']} "
                       f"[sha256:{r['fingerprint']}]: <why>` so a changed divergence fails again)")
-            if r["verdict"] in ("DIVERGE", "TIMEOUT", "LEDGER-STALE") and r["diff"]:
+            if r["verdict"] in ("DIVERGE", "TIMEOUT", "LEDGER-STALE", "SILENT", "NOT-SILENT") \
+                    and r["diff"]:
                 sys.stdout.write(r["diff"])
         print(f"\n{len(results)} cases, {len(unexplained)} unexplained divergence(s), "
-              f"{len(timeouts)} timeout(s), {len(stale)} stale ledger entrie(s)")
+              f"{len(timeouts)} timeout(s), {len(stale)} stale ledger entrie(s), "
+              f"{len(silent)} undeclared silent case(s)")
         if unexplained:
             print("Triage each: fix the Rust, OR record an intentional fix-of-C-defect in",
                   args.ledger, "as `- [x] <case>: <why>`.")
@@ -465,7 +555,7 @@ def main(argv=None):
         if stale:
             print("A LEDGER-STALE case no longer diverges — the fix may be reverted. A "
                   "ledger asserts a divergence; restore the fix or remove the entry.")
-    return 1 if (unexplained or timeouts or stale) else 0
+    return 1 if (unexplained or timeouts or stale or silent) else 0
 
 
 def _exits(fn):
@@ -844,9 +934,84 @@ def _self_test():
         check("a relative binary path is resolved from the harness, not the case's `cwd`",
               rc == 0 and out.strip() == os.path.realpath(away))
 
+    # LESSONS #72: two silent sides agree about nothing.
+    true = shutil.which("true")
+    quiet = [{"name": "q", "args": []}]
+    v = lambda m, o=true, r=true, **k: compare(o, r, m, None, False, False, **k)[0]["verdict"]  # noqa: E731
+    check("neither side prints → SILENT, not MATCH", v(quiet) == "SILENT")
+    check("...unless the case says silence is the behavior",
+          v([{"name": "q", "args": [], "silent": True}]) == "MATCH")
+    check("a `silent` case that prints is NOT-SILENT: the key asserts",
+          v([{"name": "q", "args": ["x"], "silent": True}], echo, echo) == "NOT-SILENT")
+    false = shutil.which("false")
+    check("a rejection the case declares (`expect_rc`) may be silent",
+          v([{"name": "q", "args": [], "expect_rc": 1}], false, false) == "MATCH")
+    check("...but not when it exits otherwise, and `expect_rc = 0` excuses nothing",
+          v([{"name": "q", "args": [], "expect_rc": 2}], false, false) == "SILENT"
+          and v([{"name": "q", "args": [], "expect_rc": 0}]) == "SILENT")
+    check("two silent sides that exit differently still DIVERGE",
+          v(quiet, r=shutil.which("false")) == "DIVERGE")
+    check("a non-boolean `silent` is refused, and a boolean one is not",
+          _exits(lambda: _validate_matrix([{"name": "q", "silent": "yes"}]))
+          and not _exits(lambda: _validate_matrix([{"name": "q", "silent": False}])))
+
+    # ...and exit 2 is "could not judge", through the real command line.
+    with tempfile.TemporaryDirectory() as d:
+        mp = os.path.join(d, "m.json")
+        up = os.path.join(d, "up")
+        open(up, "w").close()
+        json.dump([{"name": "e", "args": ["hello"]}], open(mp, "w"))
+        # A "binary" that takes the fixture down as it runs.
+        killer = os.path.join(d, "killer")
+        open(killer, "w").write(f"#!/bin/sh\nrm -f '{up}'\necho hello\n")
+        plain = os.path.join(d, "plain")
+        open(plain, "w").write("not executable\n")
+        os.chmod(killer, 0o755)
+
+        def cli(o, r, *extra):
+            p = subprocess.run([sys.executable, os.path.abspath(__file__), "--oracle", o,
+                                "--rust", r, "--matrix", mp, "--ledger", os.path.join(d, "none"),
+                                *extra], capture_output=True, text=True)
+            return p.returncode, p.stdout, p.stderr
+        check("a match is exit 0 and a divergence exit 1",
+              cli(echo, echo)[0] == 0 and cli(echo, true)[0] == 1)
+        check("a silent case fails the run",
+              cli(true, true)[0] == 1 and "1 undeclared silent" in cli(true, true)[1])
+        rc, _out, err = cli(d, echo)
+        check("a directory given as the binary is exit 2 and says so, not a divergence",
+              rc == 2 and "not an executable file" in err and "Traceback" not in err)
+        check("...nor is a file without the execute bit, or none at all",
+              cli(echo, plain)[0] == 2 and cli(os.path.join(d, "gone"), echo)[0] == 2)
+        rc, out, err = cli(killer, echo, "--fixture-check", f"test -e '{up}'")
+        check("a fixture that dies during the run is exit 2, with no verdict printed",
+              rc == 2 and "after the last case" in err and "MATCH" not in out)
+        rc, out, err = cli(echo, echo, "--fixture-check", f"test -e '{up}'")
+        check("a fixture that was never up is exit 2 before any case",
+              rc == 2 and "before the first case" in err and "MATCH" not in out)
+        open(up, "w").close()
+        check("a live fixture changes nothing",
+              cli(echo, echo, "--fixture-check", f"test -e '{up}'")[0] == 0)
+
+        def code(fn):
+            """What run_cli exits with, the reason it prints kept off our output."""
+            import contextlib
+            import io
+            with contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    run_cli(fn)
+                except SystemExit as e:
+                    return e.code
+
+        def crash():
+            raise RuntimeError("a bug in the harness")
+        check("a crash of the harness is exit 2, never the 1 that means they differ",
+              code(crash) == 2)
+        check("a harness's own numeric exit passes through",
+              code(lambda: 1) == 1 and code(lambda: sys.exit(3)) == 3)
+
     print("\nself-test:", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run_cli(main)

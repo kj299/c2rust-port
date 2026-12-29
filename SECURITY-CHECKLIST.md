@@ -25,12 +25,24 @@ to safety and security" — this is that list.
       No `unwrap()`/`expect()`/`[i]` indexing on attacker-controlled data.
 - [ ] **No UB.** Miri passes on the pure logic; ASan passes over the FFI layer;
       TSan if the module shares state across threads (winlsof's hang class).
-      rustc has no UB sanitizer: the harness's `ubsan` mode runs Miri.
+      rustc has no UB sanitizer: the harness's `ubsan` mode runs Miri. Miri
+      cannot run real I/O, so split the decision from the syscall and test the
+      decision; TSan reports races inside an async runtime's own scheduler, so
+      there rely on `Send`/`Sync`, no shared state, and a test that every unit of
+      work finishes (LESSONS #76).
+- [ ] **It can be stopped while idle.** A module that owns a thread or a blocking
+      handle has a test, on the real resource and not a mock, that drops it with
+      no traffic arriving (LESSONS #76).
+- [ ] **Forgeries are rejected.** Signature checks are strict and tested with a
+      small-order key and a wrong-length signature: several reference
+      implementations accept both (LESSONS #76).
 - [ ] **Bounded cost on hostile input.** A routine that runs on data a user can
       choose (a file name, a link, a nesting depth, a length) is measured for time
       and memory on the worst such input at each place it runs. It runs only where
       its answer is used, and what it keeps is bounded by size, not only by
       count. A faithful port of the C brings the C's costs with it (LESSONS #57).
+      Each size is a row of `THREAT-MODEL.md` §2b and a `scaling/scale_check.py`
+      run (LESSONS #70; [`RESOURCE-BOUNDS.md`](RESOURCE-BOUNDS.md)).
 - [ ] **Integer safety.** `overflow-checks = true`; size math uses
       `checked_*`/`saturating_*`; no `as` truncation on lengths/offsets from
       input. (Closes the C `malloc(a*b)` overflow class.)

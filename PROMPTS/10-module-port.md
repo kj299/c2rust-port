@@ -66,7 +66,7 @@ Then run every gate; each is a hard requirement before merge:
    real port bug.
 3. **Fuzz** the input surface:
    `bash porting-kit/harnesses/fuzz/gen_fuzz_target.sh [MODULE] --crate <crate>`,
-   then `cargo fuzz run [MODULE] -- -max_total_time=60`. Any panic/crash blocks.
+   then `cargo +nightly fuzz run [MODULE] -- -max_total_time=60`. Any panic/crash blocks.
    Property tests add signal the differential can't (it only asserts Rust == C,
    never that either is correct) — but a property is an ASSUMPTION, and when one
    fails, first ask whether the C satisfies it: a faithful port must uphold the

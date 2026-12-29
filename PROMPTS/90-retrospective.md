@@ -91,6 +91,12 @@ retrospective and **patch the Porting Kit** with what you learned.
    in that copy, and this kit — the one the NEXT port copies — never hears of
    them. At the lsof cutover three of the four fail-opens a probe of this kit
    found had been fixed in the lsof copy already, one of them months earlier.
+   The copies are named in `harnesses/lessons/COPIES.toml`; do every one, not the
+   one you remember (LESSONS #77). `harnesses/lessons/check_copies.py --copy
+   NAME=PATH` lists the lessons a copy has learned since it was last read. Give
+   each a disposition there: brought here, known already, not applicable, or
+   deferred with a reason. `--open` prints what earlier ones deferred. Read the
+   port's own backlog as well, where lessons get written down and stay.
    With both trees checked out:
 
        for f in $(cd porting-kit && find harnesses skills -name '*.py' -o -name '*.sh'); do
