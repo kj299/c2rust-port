@@ -32,6 +32,7 @@ check-kit:
 	@echo "== port-mutation ==";   $(PY) $(H)/port-mutation/mutate_port.py --self-test
 	@echo "== probe ==";            $(PY) $(H)/probe/probe.py --self-test
 	@echo "== perf-gate ==";        $(PY) $(H)/perf/perf_gate.py --self-test
+	@echo "== scaling ==";          $(PY) $(H)/scaling/scale_check.py --self-test
 	@echo "== cando ==";            $(PY) $(H)/cando/cando_diff.py --self-test
 	@echo "== library-differential =="; $(PY) $(H)/library-differential/lib_diff.py --self-test
 	@echo "== progress ==";         $(PY) $(H)/progress/progress.py --self-test
@@ -56,6 +57,8 @@ check-kit:
 	@# at porting-kit/ must add `--also-scan ..`, or the .github/workflows files
 	@# its lessons amend resolve to nothing and are counted as aged history —
 	@# which is how four live unpinned links hid in one (LESSONS #044).
+	@echo "== kit-copies self-test =="; $(PY) $(H)/lessons/check_copies.py --self-test
+	@echo "== kit-copies: each lesson a vendored copy learned has a disposition =="; $(PY) $(H)/lessons/check_copies.py
 	@echo "== lessons-pinned self-test =="; $(PY) $(H)/doc-check/check_lessons_pinned.py --self-test
 	@echo "== lessons-pinned integrity =="; $(PY) $(H)/doc-check/check_lessons_pinned.py
 	@echo "== skills self-test =="; $(PY) skills/check_skills.py --self-test

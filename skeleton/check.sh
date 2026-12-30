@@ -48,9 +48,10 @@ echo "===== 0b. Phase-0 controls — re-run against the C actually ported ====="
 echo "===== 1. rust workspace (fmt / clippy / build / test) ====="
 ( cd "$HERE/rust"
   cargo fmt --all -- --check
-  cargo clippy --all-targets --release -- -D warnings
+  # --all-features: a module behind a feature is otherwise checked by nothing.
+  cargo clippy --all-targets --all-features --release -- -D warnings
   cargo build --release --quiet
-  cargo test --all --quiet )
+  cargo test --all --all-features --quiet )
 
 echo "===== 2. differential — Rust vs C over the ported modules ====="
 # PORT-SPECIFIC: build your oracle and point this at your matrix, and name
@@ -64,6 +65,25 @@ fi
     --oracle "$HERE/oracle/oracle" --rust "$HERE/rust/target/release/driver" \
     --matrix "$HERE/oracle/matrix.json" --ledger "$HERE/DIVERGENCES.md" \
     --json > "$HERE/reports/MODULE.json"
+
+echo "===== 2b. scaling — time and memory grow no faster than declared ====="
+# The differential compares answers, not cost: the nmap line's port parsed a
+# 1.8 MB body in 270 s where C took 0.17 s, with every other gate green (LESSONS #70).
+# PORT-SPECIFIC: one run per SIZE AXIS of the untrusted input (bytes, items,
+# distinct keys, nesting, a count on the command line), each with the exponent
+# THREAT-MODEL.md declares for it; ports/cjson/check.sh shows nine. A cost
+# linear in bytes can be quadratic in items. See RESOURCE-BOUNDS.md.
+if [ ! -f "$HERE/oracle/gen_scale.py" ]; then
+  echo "TODO: write oracle/gen_scale.py AXIS N (prints an input of size N), then delete this guard." >&2
+  exit 2
+fi
+for axis in bytes items; do
+  "$PY" "$KIT/harnesses/scaling/scale_check.py" \
+      --gen "$PY '$HERE/oracle/gen_scale.py' $axis {n} > {input}" \
+      --cmd "'$HERE/rust/target/release/driver' < {input}" \
+      --oracle-cmd "'$HERE/oracle/oracle' < {input}" \
+      --sizes 100000,400000,1600000 --time-exp 1 --mem-exp 1 --timeout 60
+done
 
 echo "===== 3. diff-fuzz ====="
 # The iteration count here is a REGRESSION FLOOR, not proof of sufficiency
@@ -87,6 +107,9 @@ if cargo +nightly fuzz --version >/dev/null 2>&1; then
     targets="$(cargo +nightly fuzz list)"
     [ -n "$targets" ] || { echo "FAIL  fuzz: no cargo-fuzz targets — scaffold one per module" \
                              "with $KIT/harnesses/fuzz/gen_fuzz_target.sh"; exit 1; }
+    # All of them, before any runs: this crate is outside step 1's workspace, so
+    # a target that no longer compiles is found here or not at all (LESSONS #74).
+    cargo +nightly fuzz build
     for t in $targets; do cargo +nightly fuzz run "$t" -- -max_total_time=60; done )
 else
   echo "SKIP  fuzz: no cargo-fuzz on nightly — no target ran, so \"no panic on"
@@ -158,6 +181,9 @@ echo "===== 6. progress — rungs must be EARNED from THIS run's reports ====="
 # table claims. Only then is the committed table ingested. (Until LESSONS #54
 # this comment promised the replay and the step ingested straight into the
 # committed table.)
+# First: a source file no module claims is gated by no rung (LESSONS #73).
+"$PY" "$KIT/harnesses/progress/progress.py" --file "$HERE/progress.json" \
+    drift --src "$HERE/rust/crates"
 INGEST=(--diff-json "$HERE"/reports/*.json
         --fuzz-json "$HERE"/reports/fuzz/*.json
         --sanitize-json "$HERE"/reports/sanitize/*.json

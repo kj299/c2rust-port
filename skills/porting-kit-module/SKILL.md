@@ -46,6 +46,9 @@ reference.
    → slices + `repr(C)` with bounds; unions/flexible-arrays → audited casts each with
    `// SAFETY:`; integer math → `checked_*`/`saturating_*` (guard signedness/width,
    overflow, shift/rotation exactly). No `unwrap`/`expect`/unchecked index on input.
+   A C parser that reads bytes takes `&[u8]`: through `&str` it gains a panic on
+   the first non-UTF-8 byte (LESSONS #76). In a scheduling loop, the arm for an
+   unexpected state retries; `break` there drops work without an error.
 2. **Differential-test** vs the oracle:
    `python3 porting-kit/harnesses/differential/diff_run.py --oracle <c> --rust <rust> --matrix <m> --ledger DIVERGENCES.md`
    A divergence is a *triage*: fix the Rust, OR record an intentional fix-of-C-defect
@@ -67,6 +70,9 @@ reference.
    `python3 porting-kit/harnesses/port-mutation/mutate_port.py <mutants.toml>`. Every
    mutant must be KILLED; a survivor is a case that checks nothing. The file is
    the kill table: anyone can run it again (LESSONS #58).
+   HUNG and WRONG-CASE are not kills (LESSONS #71): give a mutant that is meant
+   to hang `hang = true`, and one that a particular case must catch
+   `expect = "<regex>"`.
    A run killed outright (SIGKILL, a container restart) leaves a journal, and
    the next run refuses and names the mutant it left; undo it with
    `python3 porting-kit/harnesses/port-mutation/mutate_port.py --restore <mutants.toml>`.
@@ -77,7 +83,11 @@ reference.
    its `old`) cannot be seen left in place, so widen its `old`.
 3. **Fuzz** the input surface:
    `bash porting-kit/harnesses/fuzz/gen_fuzz_target.sh <module> --crate <crate>`
-   then `cargo fuzz run <module> -- -max_total_time=60`. Any panic/crash blocks.
+   then `cargo +nightly fuzz run <module> -- -max_total_time=60`. Any panic/crash blocks.
+   Run a crash file again on the unmodified code before dismissing it (LESSONS #76).
+   **Bound its cost** (LESSONS #70): for each size the input controls, a §2b row
+   in `THREAT-MODEL.md` and a run of
+   `python3 porting-kit/harnesses/scaling/scale_check.py --gen <g> --cmd <c> --oracle-cmd <o> --sizes <a,b,c> --time-exp 1`.
 4. **Sanitize:** `bash porting-kit/harnesses/sanitizers/run_sanitizers.sh miri .`
    (plus `asan`/`tsan` for the `sys` layer / threaded code).
 5. **Unsafe-audit** (must report 0 undocumented):
@@ -89,6 +99,9 @@ reference.
    A matrix case gives stdin as `stdin` (UTF-8 text) **or `stdin_b64` (raw
    bytes)** — use the latter for anything a JSON/TOML string cannot spell, such
    as a fuzz reproducer containing a lone 0x80–0xFF byte (LESSONS #36).
+   Before pushing, run each gate with the command CI runs, not the one narrowed
+   to the crate you changed. Review the fixes a review asks for as new code
+   (LESSONS #76).
 
 Triaging a divergence, before you touch the Rust: ask whether the C's answer is
 *defined*. Undefined behavior (a NaN cast to `int`, signed overflow, an OOB read)
@@ -105,6 +118,8 @@ Write each `--json` report as `<module>.json` (the sanitizer's from
 `progress.py ingest --diff-json <m>.json --fuzz-json <m>.json --sanitize-json <m>.json --unsafe-json <m>.json`
 to auto-advance a module from its clean reports (exact-stem, fail-closed). Without
 `--sanitize-json` a module stops at `fuzzed`.
+`progress.py drift --src crates` fails on a source file no module in the table
+claims: map it in `files`, or give the reason in `not_modules` (LESSONS #73).
 
 For the hardest modules, consider **two candidate translations by different methods**
 and let the vector suite pick the winner (diversity beats any single method).

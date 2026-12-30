@@ -40,10 +40,22 @@ on:
   push:
     # porting-kit/** is included because several jobs below EXECUTE kit scripts
     # (unsafe-audit, sanitizers, supply-chain, differential) — a kit update must
-    # re-run the pipeline that depends on it.
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'porting-kit/**', '.github/workflows/porting-ci.yml']
+    # re-run the pipeline that depends on it. So are the C, the oracle's own
+    # sources and every document a job reads: a change to one of those changes
+    # what is judged (LESSONS #74). A path left out here is a change that merges with
+    # no run at all, and no run looks the same as nothing wrong.
+    paths: ['crates/**', 'fuzz/**', 'c/**', 'oracle/**', '*.toml', 'Cargo.lock',
+                    '*.md', '*.py', '*.sh', 'porting-kit/**', '.github/workflows/porting-ci.yml']
+    # The default branch only: without this a pull request's every push ran the
+    # whole pipeline twice, once for `push` and once for `pull_request`.
+    branches: [main]
   pull_request:
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'porting-kit/**', '.github/workflows/porting-ci.yml']
+    paths: ['crates/**', 'fuzz/**', 'c/**', 'oracle/**', '*.toml', 'Cargo.lock',
+                    '*.md', '*.py', '*.sh', 'porting-kit/**', '.github/workflows/porting-ci.yml']
+  # By hand, for a commit CI never ran on. The lsof port merged for four weeks
+  # with Actions off; a list of green checks was simply shorter. Before a cutover, ask of
+  # every merged commit that it HAS check runs, not only that none is red.
+  workflow_dispatch:
   schedule:
     # Nightly DEEP tier: the long fuzz / diff-fuzz sweeps that are too slow to pay
     # on every PR. The same jobs run per-PR as a fast smoke; `github.event_name ==
@@ -53,6 +65,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes the older run. A run on the default
+# branch is the record of that commit and is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-test:
     name: build + test + clippy
@@ -60,10 +78,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      # Pinned by SHA + explicit `toolchain:` (the @stable/@nightly branch shortcut
-      # can't be SHA-pinned without losing which toolchain it selects).
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
-        with: { toolchain: stable, components: clippy, rustfmt }
+      # The toolchain rust-toolchain.toml pins, components included: a floating
+      # `stable` fails this job on code nobody touched the day a release lands
+      # (LESSONS #68). In its directory that file also overrides whatever default a job
+      # installs, so every nightly command below says `+nightly`.
+      - run: rustup toolchain install
       - run: cargo fmt --all -- --check
       # -D warnings escalates the workspace safety lints (see skeleton Cargo.toml
       # [workspace.lints]) to hard errors. The explicit -D flags below are
@@ -71,11 +90,13 @@ jobs:
       # without the [workspace.lints] table — every `unsafe fn` needs `# Safety`,
       # every `unsafe {}` a doc (cross-checks the audit harness). (LESSONS #3)
       - run: >
-          cargo clippy --all-targets --
+          cargo clippy --all-targets --all-features --
           -D warnings
           -D clippy::missing_safety_doc
           -D clippy::undocumented_unsafe_blocks
-      - run: cargo test --all
+      # --all-features: a module behind a feature is otherwise compiled, linted
+      # and tested by nothing. If two features exclude each other, name the sets.
+      - run: cargo test --all --all-features
 
   unsafe-audit:
     name: unsafe-audit (hard fail on undocumented unsafe)
@@ -136,6 +157,10 @@ jobs:
       # Per-PR this runs the whole workspace; for a large tree, scope it to the
       # changed crates on PR and keep the full sweep for the nightly `schedule`
       # (e.g. a paths-filter / cargo-hakari or a `-p <crate>` matrix).
+      #
+      # Miri ABORTS the test binary at the first call it does not support (a
+      # socket, a process), and every test after it never ran: read the count.
+      # Mark such tests `#[cfg_attr(miri, ignore)]` and test the logic apart.
       - run: cargo +nightly miri test
 
   sanitizers:
@@ -163,20 +188,24 @@ jobs:
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
         with: { toolchain: nightly }
-      - run: cargo install cargo-fuzz
+      - run: cargo install cargo-fuzz --locked
+      # Every target BUILDS first. The fuzz crate is its own workspace, so no
+      # `cargo build`, clippy or test above compiles it: the lsof port's targets
+      # fell behind the code three times, found only when fuzzing ran.
+      - run: cargo +nightly fuzz build
       # Fast smoke per-PR; the nightly `schedule` run gets a long budget. An empty
       # target list FAILS: "no panic on input" is a hard gate, and a repo with no
       # fuzz/ directory must not get a vacuous green (LESSONS #6; gen_fuzz_target.sh scaffolds
       # a target per module).
       - run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then T=1800; else T=60; fi
-          targets="$(cargo fuzz list)"
+          targets="$(cargo +nightly fuzz list)"
           if [ -z "$targets" ]; then
             echo "::error::no cargo-fuzz targets found — the fuzz gate cannot pass vacuously"
             exit 1
           fi
           for t in $targets; do
-            cargo fuzz run "$t" -- -max_total_time=$T
+            cargo +nightly fuzz run "$t" -- -max_total_time=$T
           done
 
   supply-chain:
@@ -185,8 +214,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
-        with: { toolchain: stable }
+      - run: rustup toolchain install   # the one rust-toolchain.toml pins
       # Release binaries, each archive checked against a pinned SHA-256. This
       # was `cargo install cargo-audit cargo-deny`: the newest version of each,
       # its dependencies re-resolved without `--locked`, built on every run,
@@ -218,8 +246,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
-        with: { toolchain: stable }
+      - run: rustup toolchain install   # the one rust-toolchain.toml pins
       - run: cargo install cargo-vet
       # cargo-audit/deny gate KNOWN CVEs + licenses; cargo-vet reviews the ACTUAL
       # dependency source and records who audited what. One-time setup: `cargo vet
@@ -234,8 +261,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
-        with: { toolchain: stable }
+      - run: rustup toolchain install   # the one rust-toolchain.toml pins
       - run: cargo install cargo-auditable cargo-cyclonedx
       # Embed the dependency graph IN the release binary so a consumer can scan
       # exactly what you shipped, and emit a CycloneDX SBOM file alongside. Upload
@@ -261,8 +287,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
-        with: { toolchain: stable }
+      - run: rustup toolchain install   # the one rust-toolchain.toml pins
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with: { python-version: "3.11" }
       # Build both, then diff over the input matrix. If the C reference can't run
@@ -290,6 +315,17 @@ jobs:
             --oracle ./c-oracle --rust ./target/release/<binary> \
             --matrix porting-kit/harnesses/differential/input-matrix.example.toml \
             --ledger DIVERGENCES.md --findings-dir fuzz-findings $FUZZ
+          # Cost: time and memory may grow no faster than declared (LESSONS #70).
+          # One run per size axis of the untrusted input; a cost linear in bytes
+          # can be quadratic in items. gen_scale.py is yours: it prints an input
+          # of size N for an axis. See RESOURCE-BOUNDS.md.
+          for axis in bytes items; do
+            python3 porting-kit/harnesses/scaling/scale_check.py \
+              --gen "python3 gen_scale.py $axis {n} > {input}" \
+              --cmd './target/release/<binary> < {input}' \
+              --oracle-cmd './c-oracle < {input}' \
+              --sizes 100000,400000,1600000 --time-exp 1 --mem-exp 1 --timeout 60
+          done
           # Performance gate: a case >1.3x the C median is a perf bug, not the
           # cost of Rust. Give matrix cases a real workload or they read
           # UNMEASURABLE. `--warn`: advisory on shared runners, whose timing

@@ -27,11 +27,13 @@ to the file):
     name = "differential"
     cmd = ["bash", "check.sh"]
     infra = [2]          # exit codes that mean "could not judge", never a kill
-    timeout = 900        # seconds; a gate that overruns it killed the mutant
+    timeout = 900        # seconds; overrunning it is HUNG, not a kill (below)
 
     [[mutant]]
     name = "nan-valueint-not-zero"
     rule = "a NaN's valueint is 0, not the C's UB (DIVERGENCES construct-nan-*)"
+    expect = "construct-nan-"   # optional: a regex the killing gate must print
+    hang = false                # true: this mutant hangs, and a timeout kills it
     [[mutant.edit]]
     file = "crates/core/src/dom.rs"
     old = "..."          # must occur exactly once, after the edits before it
@@ -39,6 +41,12 @@ to the file):
 
 Verdicts, per mutant:
   KILLED          a gate exited non-zero with a code that is not `infra`
+  HUNG            the only gates that did not pass overran their timeout, and
+                  the mutant does not say `hang = true`. No case judged it: a
+                  loaded machine overruns too (LESSONS #71)
+  WRONG-CASE      gates went red, and none printed what `expect` names: the
+                  kill is some other case's, or a broken harness's, and the
+                  case this mutant is evidence for has shown nothing (#71)
   SURVIVED        every gate exited 0: the cases cannot see this rule
   DOES-NOT-APPLY  an edit's `old` occurs 0 times, or more than once (#58)
   NOBUILD         a build command failed: the mutant models no program
@@ -159,6 +167,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -204,16 +213,33 @@ class JournalLeft(Exception):
     removed, or was gone before it was: exit 2, saying which."""
 
 
-def verdict(applied, built, codes, infra):
+def _killers(codes, infra, said, mutant):
+    """(gates that killed the mutant, gates that judged and went red).
+    An overrun is a kill only for a mutant that says it hangs; a red gate is
+    one only if it printed what the mutant's `expect` asks for (LESSONS #71)."""
+    red = [g for g, rc in codes.items() if rc != 0 and rc not in infra.get(g, ())
+           and (rc != TIMEOUT_CODE or mutant.get("hang", False))]
+    want = mutant.get("expect")
+    named = [g for g in red if want is None or re.search(want, said.get(g, ""))
+             or codes[g] == TIMEOUT_CODE]
+    return named, red
+
+
+def verdict(applied, built, codes, infra, said={}, mutant={}):
     """One mutant's verdict. `codes` maps each gate that ran to its exit
-    status; `infra` maps a gate to the codes that mean it could not judge."""
+    status, `said` to its output; `infra` maps a gate to the codes that mean it
+    could not judge."""
     if not applied:
         return "DOES-NOT-APPLY"
     if not built:
         return "NOBUILD"
-    killers = [g for g, rc in codes.items() if rc != 0 and rc not in infra.get(g, ())]
+    killers, red = _killers(codes, infra, said, mutant)
     if killers:
         return "KILLED"
+    if red:
+        return "WRONG-CASE"
+    if any(rc == TIMEOUT_CODE and rc not in infra.get(g, ()) for g, rc in codes.items()):
+        return "HUNG"
     if any(rc != 0 for rc in codes.values()):
         return "INFRA"
     return "SURVIVED"
@@ -223,7 +249,7 @@ def verdict(applied, built, codes, infra):
 
 _RUN_KEYS = {"dir", "build", "gate"}
 _GATE_KEYS = {"name", "cmd", "infra", "timeout"}
-_MUTANT_KEYS = {"name", "rule", "edit"}
+_MUTANT_KEYS = {"name", "rule", "edit", "expect", "hang"}
 _EDIT_KEYS = {"file", "old", "new"}
 
 
@@ -286,6 +312,12 @@ def load(path):
         if name in seen:
             raise Usage(f"{path}: mutant {name!r} named twice")
         seen.add(name)
+        if not isinstance(m.get("hang", False), bool):
+            raise Usage(f"{path}: mutant {name!r}: hang must be true or false")
+        try:
+            re.compile(m.get("expect", ""))
+        except (re.error, TypeError) as e:
+            raise Usage(f"{path}: mutant {name!r}: expect must be a regular expression: {e}")
         edits = m.get("edit")
         if not isinstance(edits, list) or not edits:
             raise Usage(f"{path}: mutant {name!r} has no [[mutant.edit]]")
@@ -929,7 +961,7 @@ def _journal(base, restore=False):
 # ------------------------------------------------------------------ the run --
 
 def _run(cmd, cwd, timeout=None):
-    """(exit code, tail of output). Its own process group, killed whole on
+    """(exit code, output). Its own process group, killed whole on
     timeout or interrupt, so no grandchild outlives the gate."""
     try:
         p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
@@ -939,11 +971,11 @@ def _run(cmd, cwd, timeout=None):
         return 127, f"cannot run {cmd[0]}: {e}"
     try:
         out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out.decode(errors="replace")[-2000:]
+        return p.returncode, out.decode(errors="replace")
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         out, _ = p.communicate()
-        return TIMEOUT_CODE, out.decode(errors="replace")[-2000:] + f"\n[timeout after {timeout}s]"
+        return TIMEOUT_CODE, out.decode(errors="replace") + f"\n[timeout after {timeout}s]"
     except BaseException:
         try:
             os.killpg(p.pid, signal.SIGKILL)
@@ -957,17 +989,17 @@ def _build(spec):
     for cmd in spec["build"]:
         rc, out = _run(cmd, spec["dir"])
         if rc != 0:
-            return False, f"{' '.join(cmd)} exited {rc}\n{out}"
+            return False, f"{' '.join(cmd)} exited {rc}\n{out[-2000:]}"
     return True, ""
 
 
-def _gates(spec, first_kill):
+def _gates(spec, first_kill, mutant=None):
     codes, said = {}, {}
     infra = {g["name"]: tuple(g.get("infra", ())) for g in spec["gates"]}
     for g in spec["gates"]:
         rc, out = _run(g["cmd"], spec["dir"], g.get("timeout"))
         codes[g["name"]], said[g["name"]] = rc, out
-        if first_kill and rc != 0 and rc not in infra[g["name"]]:
+        if first_kill and _killers(codes, infra, said, mutant or {})[0]:
             break
     return codes, said, infra
 
@@ -1017,7 +1049,7 @@ def run(spec, only=None, apply_only=False, first_kill=False, check_clean=False):
             if red:
                 g = next(iter(red))
                 raise Usage(f"baseline is red, so no kill can be attributed: gate {g!r} "
-                            f"exited {red[g]}\n{said[g]}")
+                            f"exited {red[g]}\n{said[g][-2000:]}")
             based = True
         for m in chosen:
             t0 = time.time()
@@ -1032,14 +1064,14 @@ def run(spec, only=None, apply_only=False, first_kill=False, check_clean=False):
                 if applied and not apply_only:
                     built, bwhy = _build(spec)
                     if built:
-                        codes, said, infra = _gates(spec, first_kill)
+                        codes, said, infra = _gates(spec, first_kill, m)
                     else:
                         why = bwhy
             finally:
                 tree.restore()
             v = ("APPLIES" if applied else "DOES-NOT-APPLY") if apply_only else \
-                verdict(applied, built, codes, infra)
-            killers = [g for g, rc in codes.items() if rc != 0 and rc not in infra.get(g, ())]
+                verdict(applied, built, codes, infra, said, m)
+            killers = _killers(codes, infra, said, m)[0]
             records.append(record(m, v, why or ("" if v in ("KILLED", "APPLIES") else
                                                 "\n".join(said.values())[-600:]),
                                   codes, killers, t0))
@@ -1860,6 +1892,44 @@ def _self_test():
         print("SKIP  no ps here: the path a host without /proc takes is not run")
     else:
         _no_proc(check)
+
+    # A kill is a judgement (LESSONS #71): not an overrun, unless the mutant is
+    # a hang, and not some other case's failure where the mutant names its own.
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "m.toml")
+        _write(os.path.join(td, "prog.py"), b"A = 1\nB = 1\n")
+        _write(os.path.join(td, "gate.py"),
+               b"import sys, time, prog\n"
+               b"if prog.A == 0: time.sleep(30)\n"
+               b"if prog.B == 0: print('FAIL case-b' + ' ' * 5000); sys.exit(1)\n")
+
+        def spec_of(*lines):
+            _write(path, "\n".join(
+                ["[run]", "[[run.gate]]", 'name = "g"', "timeout = 1",
+                 f'cmd = [{json.dumps(sys.executable)}, "-B", "gate.py"]', *lines]).encode())
+
+        def mutant(name, letter, *keys):
+            return ["[[mutant]]", f'name = "{name}"', *keys, "[[mutant.edit]]",
+                    'file = "prog.py"', f'old = "{letter} = 1"', f'new = "{letter} = 0"']
+        spec_of(*mutant("hangs", "A"), *mutant("meant", "A", "hang = true"),
+                *mutant("meant-too", "A", "hang = true", 'expect = "case-b"'),
+                *mutant("named", "B", 'expect = "case-b"'), *mutant("other", "B", 'expect = "case-c"'))
+        recs = {r["name"]: r for r in run(load(path), first_kill=True)}
+        check("a gate that only overran its timeout is HUNG, not a kill, and names no killer",
+              recs["hangs"]["verdict"] == "HUNG" and recs["hangs"]["killed_by"] == [])
+        check("...and an overrun the gate itself calls trouble with the harness is INFRA",
+              verdict(True, True, {"g": TIMEOUT_CODE}, {"g": (TIMEOUT_CODE,)}) == "INFRA")
+        check("... unless the mutant says it hangs, `expect` or not: a killed gate printed nothing",
+              recs["meant"]["verdict"] == recs["meant-too"]["verdict"] == "KILLED")
+        check("`expect` is looked for in all a gate printed, not its last lines",
+              recs["named"]["verdict"] == "KILLED" and recs["named"]["killed_by"] == ["g"])
+        check("a red gate that did not print what `expect` names is WRONG-CASE",
+              recs["other"]["verdict"] == "WRONG-CASE" and recs["other"]["killed_by"] == [])
+        check("HUNG and WRONG-CASE fail the run", _main(path, "--only", "hangs")[0] == 1
+              and _main(path, "--only", "other")[0] == 1)
+        for bad in ('hang = "yes"', 'expect = "("', "expect = 3"):
+            spec_of(*mutant("m", "B", bad))
+            check(f"refused: {bad}", _main(path)[0] == 2)
 
     print("\nself-test:", "OK" if ok else "FAILED")
     return 0 if ok else 1

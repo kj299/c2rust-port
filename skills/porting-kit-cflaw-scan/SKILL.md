@@ -15,7 +15,14 @@ directive "the C may be buggy — don't re-port a CVE" (RETROSPECTIVE §9).
    format-string (CWE-134), snprintf-truncation (CWE-252), stack-vla-alloca
    (CWE-770; `alloca` only), int-overflow-mul (CWE-190), command-exec (CWE-78),
    toctou (CWE-367), use-after-free (CWE-416), double-free (CWE-415),
-   uninitialized-read (CWE-457) — the scanner's docstring is the source.
+   uninitialized-read (CWE-457), and seven rules for arithmetic and embedded-API
+   contracts — the scanner's docstring is the source. It reads C and C++.
+   **Check the `file(s) read` count against the tree** (LESSONS #69: for five
+   months it skipped every `.cc` file and called nmap's core clean); a path that
+   does not exist, or nothing to read, is exit 2.
+   Name the target's own allocators with `--alloc-func NAME[:ARG]`, or its API
+   contracts with `--config`. `--inventory recursion` lists recursive functions
+   with no depth guard: each is a row for `THREAT-MODEL.md` §2b.
 2. **Check signal-to-noise before trusting it** (LESSONS #2 — this exact tool once
    produced 828 false format-string positives on lsof, burying ~215 real
    candidates, until it was fixed to locate the true format-position argument).
@@ -37,7 +44,9 @@ directive "the C may be buggy — don't re-port a CVE" (RETROSPECTIVE §9).
    Before calling a sink benign, write the ten-line program that would show it
    isn't. If you can't think of one, record that sentence instead of "safe".
 4. Feed confirmed flaws into `THREAT-MODEL.md` §6 and into the module's test vectors
-   (add a boundary/hostile-input case that exercises the fix).
+   (add a boundary/hostile-input case that exercises the fix). Then search the
+   goldens already recorded for inputs that reach the flaw: their answer is
+   undefined (LESSONS #75).
 5. **Write the record from `skeleton/FLAW-SCAN.md`, keeping both of its
    overclaim guards** (LESSONS #37):
    - a **reach statement** — what was scanned, by what method, and what that

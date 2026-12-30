@@ -17,15 +17,28 @@ Categories flagged (CWE in parens):
   format-string       printf-family with a non-literal format      (CWE-134)
   snprintf-truncation snprintf/vsnprintf whose return is discarded  (CWE-252)
   stack-vla-alloca    alloca (a variable-length array is NOT seen)  (CWE-770)
-  int-overflow-mul    malloc(a * b), or `t = n*w; malloc(t)`       (CWE-190)
+  int-overflow-mul    a product in the size argument of any         (CWE-190)
+                      function in ALLOC_FUNCS, or `t = n*w; malloc(t)`
   command-exec        every system/popen/exec*/posix_spawn call    (CWE-78)
   toctou              every access()/stat()/lstat() call: a check  (CWE-367)
                       a later open()/fopen() of the path may race
   use-after-free      free(p) then p used before reassignment      (CWE-416)
   double-free         free(p) then free(p) before reassignment     (CWE-415)
   uninitialized-read  TYPE *p; then p used before `p =` / `&p`      (CWE-457)
+  unterminated-list   a sentinel-terminated array, passed to an API (CWE-170)
+                      that needs the sentinel, without one
+  nonformatting-format  a conversion in a literal handed to an API  (CWE-628)
+                      that prints it as is
+  scanf-narrow-int    %h/%hh integer conversion: out-of-range input (CWE-190)
+                      is UB, and wraps in practice
+  index-rewind-in-stride-loop  a `for` stepping `i += <variable>`   (CWE-823)
+                      whose body also moves `i` back
+  negation-to-unsigned  `(size_t)(-x)`: INT_MIN overflows           (CWE-190)
+  narrow-field-store  a variable stored in a `short` struct field   (CWE-197)
+                      with no SHRT_MAX check within 3 lines
+  ctype-signed-char   is*/to* on a plain `char`, no unsigned cast   (CWE-758)
 
-The last three (use-after-free, double-free, uninitialized-read) are
+Use-after-free, double-free and uninitialized-read are
 **windowed-lexical** heuristics: a bounded forward look (≈400 chars, cut at the
 next block-closing brace) that catches the common *local* pattern, not the sound
 flow analysis a real SAST does — a freed-then-used pointer three functions away, or
@@ -37,10 +50,49 @@ Multi-line robustness: the sink checks scan the whole (comment-masked) file, so 
 call split across lines — `malloc(a *\\n  b)`, `sscanf(u,\\n "%s", x)` — is not
 missed by a per-line regex.
 
+The last seven rules, ALLOC_FUNCS and the recursion inventory were written and
+measured on nmap, by its port's copy of this kit (LESSONS #69, the nmap line's
+entries 032 and 050). Three of them read tables of API contracts, because a
+code's embedded libraries have contracts of their own: extend the tables per
+target with `--config` or `--alloc-func`, not by editing this file.
+
+WHAT IT READ. The report ends with the number of files read. A file named on
+the command line is read whatever its extension; a directory is walked for C
+and C++ sources (C_SOURCE_EXTS). A path that does not exist, or a run that read
+no file at all, is exit 2: until LESSONS #69 this read only `.c` and `.h`, so
+nmap's C++ core, 51 `.cc` files, scanned as "0 potential flaw site(s)".
+
+WHAT IT CANNOT FIND. Everything above is API misuse, recognisable at the call.
+So a clean scan means "no API-misuse flaw found", never "this file is safe".
+Outside any rule here, each found on nmap by another control (LESSONS #69):
+  * a guard that does not dominate the read it protects (`caplen` checked
+    inside an `if`, the 16-byte memcpy after it);
+  * a check that is absent: a reply accepted without the hop limit its RFC
+    requires. No pattern matches what is not there: see THREAT-MODEL.md;
+  * an out-parameter written by the callee and never read by the caller;
+  * a buffer whose size is another function's business; a lifetime that ends
+    in a callback; an `assert` that input can reach; a data file that is a FIFO.
+What finds those is a pasted oracle under ASan fed TRUNCATED input, and reading.
+When a later step finds a C flaw this missed, measure a rule for it then: hits
+on the file, hits on the rest of the tree. Add it, or write down why not.
+
+`--inventory recursion` lists, apart from the hits, every function on a
+call-graph cycle in its own file that mentions no depth guard: often fine, but
+over input-shaped nesting it is a stack overflow.
+
 Usage:
   scan_c_flaws.py PATH [PATH ...] [--json] [--strict]
+                  [--config FILE.json] [--alloc-func NAME[:ARG] ...]
+                  [--inventory recursion]
   scan_c_flaws.py --self-test
-Exit: 0 always (this is an inventory, not a gate) unless --strict (then 1 if hits).
+
+  --config FILE.json  {"alloc_funcs": {"newtree": 1},
+                       "sentinel_list_args": {"my_checkopt": [3, ["NULL"]]},
+                       "non_formatting_args": {"my_argerror": 2}}
+                      (indexes are 0-based; an alloc_funcs value of null means
+                      every argument is a size)
+Exit: 0 (this is an inventory, not a gate) unless --strict (then 1 if hits);
+2 for a usage error, a path that does not exist, or no file read.
 """
 from __future__ import annotations
 
@@ -67,9 +119,9 @@ CHECKS = [
      re.compile(r"\bstrncpy\s*\(")),
     ("stack-vla-alloca", "CWE-770",
      re.compile(r"\balloca\s*\(")),
-    # size math INSIDE the allocation call: malloc(a * b).
-    ("int-overflow-mul", "CWE-190",
-     re.compile(r"\b(malloc|calloc|realloc)\s*\([^;)]*[*][^;)]*\)")),
+    # int-overflow-mul is table-driven (ALLOC_FUNCS, _scan_alloc_mul): the regex
+    # that was here knew three allocators, took a dereference for a product, and
+    # missed every product written sizeof-first (LESSONS #69).
     ("command-exec", "CWE-78",
      re.compile(r"\b(system|popen|execl|execle|execlp|execv|execvp|execvpe|execve|"
                 r"posix_spawn|posix_spawnp)\s*\(")),
@@ -385,6 +437,346 @@ def _scan_precomputed_overflow(src, orig_lines):
     return hits
 
 
+# Embedded-API contracts (LESSONS #69). Extend these per target: a function
+# whose argument must be an array ending in a sentinel, and a function whose
+# message argument is printed as is.
+#   name -> (0-based index of the array argument, accepted sentinels)
+SENTINEL_LIST_ARGS = {
+    "luaL_checkoption": (3, ("NULL", "0", "nullptr")),
+}
+#   name -> 0-based index of the message argument
+NON_FORMATTING_ARGS = {
+    "luaL_argerror": 2,
+}
+# Allocators whose size argument is checked for a multiplication: name -> 0-based
+# index of the size argument, or None when every argument is a size (calloc).
+# Add a target's own wrappers with --config or --alloc-func, not here.
+ALLOC_FUNCS = {
+    "malloc": 0, "calloc": None, "realloc": 1,
+    "lua_newuserdata": 1, "lua_newuserdatauv": 1,   # Lua C API
+    "xmalloc": 0, "xcalloc": None, "xrealloc": 1,   # the usual GNU wrappers
+    "safe_malloc": 0, "safe_zalloc": 0, "safe_realloc": 1,   # nmap's nbase
+}
+
+
+def _alt(names):
+    return re.compile(r"\b(" + "|".join(map(re.escape, sorted(names))) + r")\s*\(")
+
+
+def _compile_tables():
+    """(Re)build the call regexes from the tables; call after extending them."""
+    global _SENTINEL_CALL, _NONFMT_CALL, _ALLOC_CALL
+    _SENTINEL_CALL = _alt(SENTINEL_LIST_ARGS)
+    _NONFMT_CALL = _alt(NON_FORMATTING_ARGS)
+    _ALLOC_CALL = _alt(ALLOC_FUNCS)
+
+
+def extend_tables(cfg):
+    """Merge a per-target config dict into the contract tables."""
+    for k, v in (cfg.get("alloc_funcs") or {}).items():
+        ALLOC_FUNCS[k] = None if v is None else int(v)
+    for k, v in (cfg.get("sentinel_list_args") or {}).items():
+        SENTINEL_LIST_ARGS[k] = (int(v[0]), tuple(v[1]))
+    for k, v in (cfg.get("non_formatting_args") or {}).items():
+        NON_FORMATTING_ARGS[k] = int(v)
+    _compile_tables()
+
+
+_compile_tables()
+def _calls(rx, src, code):
+    """Matches of `rx` in `src` whose function name is code: `src` keeps string
+    literals (a rule may need the format), and a name inside one is prose
+    (LESSONS #47). `code` is the same text with literals blanked."""
+    return (m for m in rx.finditer(src) if code[m.start(1):m.end(1)] == m.group(1))
+
+
+_ARRAY_DEF = r"\b{name}\s*\[\s*\w*\s*\]\s*=\s*\{{([^}}]*)\}}"
+_CONVERSION = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[hlLqjzt]*[diouxXeEfgGcspn]")
+
+
+def _scan_contracts(src, code):
+    hits = []
+    for m in _calls(_SENTINEL_CALL, src, code):
+        idx, sentinels = SENTINEL_LIST_ARGS[m.group(1)]
+        args, _end = _call_args(src, m.end() - 1)
+        if idx >= len(args):
+            continue
+        name = args[idx].strip()
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            continue  # an expression: cannot tell
+        # The nearest definition before the call (a function-local static).
+        defs = [d for d in re.finditer(_ARRAY_DEF.format(name=re.escape(name)), src)
+                if d.start() < m.start()]
+        if not defs:
+            continue
+        elems = [e.strip() for e in defs[-1].group(1).split(",") if e.strip()]
+        if elems and elems[-1] not in sentinels:
+            lineno = _lineno(src, m.start())
+            hits.append({"line": lineno, "category": "unterminated-list",
+                         "cwe": "CWE-170",
+                         "text": f"{m.group(1)}(..., {name}) but {name}[] ends in {elems[-1][:40]}"})
+    for m in _calls(_NONFMT_CALL, src, code):
+        idx = NON_FORMATTING_ARGS[m.group(1)]
+        args, _end = _call_args(src, m.end() - 1)
+        if idx >= len(args):
+            continue
+        msg = args[idx].strip()
+        if msg.startswith('"') and _CONVERSION.search(msg.replace("%%", "")):
+            lineno = _lineno(src, m.start())
+            hits.append({"line": lineno, "category": "nonformatting-format",
+                         "cwe": "CWE-628", "text": (m.group(1) + "(... " + msg)[:120]})
+    return hits
+
+
+def _hit(src, pos, cat, cwe, text):
+    return {"line": _lineno(src, pos), "category": cat, "cwe": cwe, "text": text[:120]}
+
+
+def _is_definition(src, end):
+    """True if the call-shaped text ending at `end` is a function definition."""
+    return src[end:end + 40].lstrip().startswith("{")
+
+
+# int-overflow-mul ------------------------------------------------------------
+_SIZEOF = re.compile(r"\bsizeof\s*(?:\((?:[^()]|\([^()]*\))*\)|\**\s*[A-Za-z_][\w.>-]*)")
+# A BINARY `*`: an operand on both sides. `*len` (a dereference) is not one.
+_BINARY_MUL = re.compile(r"[\w)\]]\s*\*\s*[\w(]")
+_TOKEN = re.compile(r"[A-Za-z_]\w*|\d\w*")
+
+
+def _constant_expr(expr):
+    """True when every operand is a sizeof (already `S`), a number, or an
+    ALL-CAPS macro: `sizeof(u_int) * 2` cannot overflow at run time."""
+    return all(t == "S" or t[0].isdigit() or re.fullmatch(r"[A-Z_][A-Z0-9_]*", t)
+               for t in _TOKEN.findall(expr))
+
+
+def _scan_alloc_mul(src, code):
+    hits = []
+    for m in _calls(_ALLOC_CALL, src, code):
+        args, end = _call_args(src, m.end() - 1)
+        if _is_definition(src, end):
+            continue
+        idx = ALLOC_FUNCS[m.group(1)]
+        sizes = args if idx is None else (args[idx:idx + 1] if idx < len(args) else [])
+        for a in sizes:
+            e = _SIZEOF.sub("S", a)
+            if _BINARY_MUL.search(e) and not _constant_expr(e):
+                hits.append(_hit(src, m.start(), "int-overflow-mul", "CWE-190",
+                                 m.group(1) + "(" + " ".join(a.split())))
+                break
+    return hits
+
+
+# scanf-narrow-int ------------------------------------------------------------
+_SCANF_FMT = {"scanf": 0, "sscanf": 1, "fscanf": 1, "vscanf": 0, "vsscanf": 1, "vfscanf": 1}
+_SCANF_CALL = _alt(_SCANF_FMT)
+_NARROW_CONV = re.compile(r"%\*?\d*hh?[diouxX]")
+
+
+def _scan_scanf_narrow(src, code):
+    hits = []
+    for m in _calls(_SCANF_CALL, src, code):
+        args, _end = _call_args(src, m.end() - 1)
+        i = _SCANF_FMT[m.group(1)]
+        if i < len(args):
+            f = args[i].strip()
+            if f.startswith('"') and _NARROW_CONV.search(f.replace("%%", "")):
+                hits.append(_hit(src, m.start(), "scanf-narrow-int", "CWE-190",
+                                 m.group(1) + "(... " + f))
+    return hits
+
+
+# index-rewind-in-stride-loop -------------------------------------------------
+_FOR = re.compile(r"\bfor\s*\(")
+
+
+def _block_after(src, k):
+    """The statement or braced block starting at or after index k."""
+    while k < len(src) and src[k] in " \t\r\n":
+        k += 1
+    if k < len(src) and src[k] == "{":
+        depth, j = 0, k
+        while j < len(src):
+            if src[j] == "{":
+                depth += 1
+            elif src[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        return k, src[k:j + 1]
+    end = src.find(";", k)
+    return k, src[k:(len(src) if end < 0 else end + 1)]
+
+
+def _scan_stride_rewind(_src, src):
+    hits = []
+    for m in _FOR.finditer(src):
+        args, end = _call_args(src, m.end() - 1)
+        parts = ",".join(args).split(";")   # _call_args splits on commas
+        if len(parts) != 3:
+            continue
+        um = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*\+=\s*(.+?)\s*", parts[2])
+        if not um:
+            continue
+        var, step = um.group(1), um.group(2)
+        if re.fullmatch(r"\d+|[A-Z_][A-Z0-9_]*|sizeof\s*\(.*\)", step):
+            continue  # a constant stride cannot skip past the end
+        k, body = _block_after(src, end)
+        v = re.escape(var)
+        rx = re.compile(r"\b" + v + r"\s*--|--\s*" + v + r"\b|\b" + v + r"\s*-=|\b" + v + r"\s*=(?!=)")
+        for bm in rx.finditer(body):
+            hits.append(_hit(src, k + bm.start(), "index-rewind-in-stride-loop", "CWE-823",
+                             f"for (...; {var} += {step}) body: {bm.group(0).strip()}"))
+    return hits
+
+
+# negation-to-unsigned --------------------------------------------------------
+_NEG_UNSIGNED = re.compile(r"\(\s*(?:size_t|unsigned(?:\s+(?:int|long|char|short))*|u_?int\d+_t|lua_Unsigned)\s*\)"
+                           r"\s*\(\s*-\s*[A-Za-z_]\w*\s*\)")
+
+
+def _scan_negation_unsigned(_src, src):
+    return [_hit(src, m.start(), "negation-to-unsigned", "CWE-190", m.group(0))
+            for m in _NEG_UNSIGNED.finditer(src)]
+
+
+# narrow-field-store ----------------------------------------------------------
+_STRUCT_BODY = re.compile(r"\b(?:struct|union)\s*\w*\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", re.S)
+_SHORT_FIELD = re.compile(r"\b(?:(?:unsigned|signed)\s+)?short(?:\s+int)?\s+(\w+)\s*(?:\[[^\]]*\])?\s*;")
+_SHORT_GUARD = re.compile(r"\bU?SHRT_MAX\b|\bU?INT16_MAX\b")
+_MASKED = re.compile(r"&\s*0x[fF]{2,4}\b")
+
+
+def _scan_narrow_store(_src, src):
+    names = set()
+    for b in _STRUCT_BODY.finditer(src):
+        names.update(_SHORT_FIELD.findall(b.group(1)))
+    if not names:
+        return []
+    lines = src.split("\n")
+    rx = re.compile(r"(?:\.|->)(" + "|".join(map(re.escape, sorted(names))) + r")\s*[-+]?=(?!=)\s*([^;]*);")
+    hits = []
+    for m in rx.finditer(src):
+        rhs = m.group(2).strip()
+        if re.fullmatch(r"-?\d+|0x[0-9a-fA-F]+|'.'|[A-Z_][A-Z0-9_]*", rhs) or _MASKED.search(rhs):
+            continue  # a literal, a constant macro, or a value masked to fit
+        ln = _lineno(src, m.start())
+        near = "\n".join(lines[max(0, ln - 4):ln + 3])
+        if _SHORT_GUARD.search(near):
+            continue  # a range check within 3 lines either side
+        hits.append(_hit(src, m.start(), "narrow-field-store", "CWE-197", " ".join(m.group(0).split())))
+    return hits
+
+
+# ctype-signed-char [weak] ----------------------------------------------------
+_CTYPE = re.compile(r"\b(is(?:alnum|alpha|blank|cntrl|digit|graph|lower|print|punct|space|upper|xdigit)"
+                    r"|to(?:lower|upper))\s*\(")
+_UNSIGNED_CAST = re.compile(r"\(\s*(?:const\s+)?(?:unsigned\s+char|u_char|u8|uint8_t|u_int8_t|byte|unsigned)\s*\)")
+_SUBSCRIPT_OR_DEREF = re.compile(
+    r"\*?\s*\(?\s*([A-Za-z_]\w*)(?:\s*\[[^\]]*\]|\s*\+\+|\s*\+\s*\w+\)?)*\s*\)?")
+
+
+def _plain_char_decl(src, name):
+    n = re.escape(name)
+    if re.search(r"\b(?:unsigned\s+char|u_char|u8|uint8_t|u_int8_t|byte)\s*(?:const\s*)?\**\s*(?:const\s*)?\b"
+                 + n + r"\b", src):
+        return False
+    return bool(re.search(r"(?<!unsigned )(?<!signed )\bchar\s*(?:const\s*)?\**\s*(?:const\s*)?\b"
+                          + n + r"\s*(?:\[|[,;=)])", src))
+
+
+def _scan_ctype_signed(src, code):
+    hits = []
+    for m in _calls(_CTYPE, src, code):
+        args, _end = _call_args(src, m.end() - 1)
+        if len(args) != 1:
+            continue
+        a = args[0].strip()
+        if _UNSIGNED_CAST.search(a) or not (a.startswith("*") or "[" in a):
+            continue
+        mm = _SUBSCRIPT_OR_DEREF.fullmatch(a)
+        if mm and _plain_char_decl(src, mm.group(1)):
+            hits.append(_hit(src, m.start(), "ctype-signed-char", "CWE-758", f"{m.group(1)}({a})"))
+    return hits
+
+
+# --inventory recursion -------------------------------------------------------
+# The return type may be wrapped in an export macro, `PUBLIC(int) name(...)`: a
+# pattern without that missed cJSON_Compare, whose unguarded recursion was the
+# port's one exponential cost (LESSONS #67, #69).
+_FUNC_DEF = re.compile(r"^[A-Za-z_][\w \t*]*?(?:\([\w \t*]*\)[ \t*]*(?:[\w \t*]*?))?"
+                       r"\b([A-Za-z_]\w*)\s*\(([^;{}]*)\)\s*\{", re.M)
+_DEPTH_GUARD = re.compile(r"depth|level|limit|nest|ccall|recurs|MAX|LIMIT|checkstack|incCstack|luaE_|count",
+                          re.I)
+_NOT_FUNCS = {"if", "while", "for", "switch", "return", "sizeof"}
+
+
+def _function_bodies(src):
+    for m in _FUNC_DEF.finditer(src):
+        if m.group(1) in _NOT_FUNCS:
+            continue
+        _k, body = _block_after(src, m.end() - 1)
+        yield m.group(1), m.group(2), m.start(), body
+
+
+def _sccs(graph):
+    """Tarjan's strongly connected components, iteratively (deep call graphs
+    must not overflow *this* stack)."""
+    index, low, on, stack, out, counter = {}, {}, set(), [], [], [0]
+    for root in graph:
+        if root in index:
+            continue
+        work = [(root, iter(sorted(graph[root])))]
+        index[root] = low[root] = counter[0]; counter[0] += 1
+        stack.append(root); on.add(root)
+        while work:
+            v, it = work[-1]
+            w = next(it, None)
+            if w is not None:
+                if w not in index:
+                    index[w] = low[w] = counter[0]; counter[0] += 1
+                    stack.append(w); on.add(w)
+                    work.append((w, iter(sorted(graph[w]))))
+                elif w in on:
+                    low[v] = min(low[v], index[w])
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[v])
+            if low[v] == index[v]:
+                comp = []
+                while True:
+                    w = stack.pop(); on.discard(w); comp.append(w)
+                    if w == v:
+                        break
+                out.append(comp)
+    return out
+
+
+def recursion_inventory(src):
+    """Functions on a call-graph cycle within this file whose parameters and
+    body mention no depth guard. An inventory, not a flaw list."""
+    funcs = {}
+    for name, params, pos, body in _function_bodies(src):
+        funcs.setdefault(name, (params, pos, body))
+    graph = {n: {c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(", b[2]) if c in funcs}
+             for n, b in funcs.items()}
+    found = []
+    for comp in _sccs(graph):
+        if len(comp) > 1 or comp[0] in graph[comp[0]]:
+            for n in comp:
+                params, pos, body = funcs[n]
+                if not (_DEPTH_GUARD.search(params) or _DEPTH_GUARD.search(body)):
+                    found.append({"line": _lineno(src, pos), "function": n, "cycle_size": len(comp)})
+    return sorted(found, key=lambda f: f["line"])
+
+
+_RULES = (_scan_contracts, _scan_alloc_mul, _scan_scanf_narrow, _scan_stride_rewind,
+          _scan_negation_unsigned, _scan_narrow_store, _scan_ctype_signed)
+
+
 def scan_text(src):
     # Mask comments ONCE, then scan the masked text WHOLE-FILE (a sink call can
     # span lines): commented-out code can't fire (no noise), and real code that
@@ -407,39 +799,79 @@ def scan_text(src):
     hits.extend(_scan_use_after_free(masked, orig_lines))
     hits.extend(_scan_uninit(masked, orig_lines))
     hits.extend(_scan_precomputed_overflow(masked, orig_lines))
+    for rule in _RULES:
+        hits.extend(rule(masked, code_only))
     hits.sort(key=lambda h: (h["line"], h["category"]))
     return hits
 
 
+# C and C++: the sinks above are as real in C++, and reading only `.c` and `.h`
+# is how a C++ codebase scans clean (LESSONS #69).
+C_SOURCE_EXTS = (".c", ".h", ".cc", ".cpp", ".cxx", ".c++",
+                 ".hh", ".hpp", ".hxx", ".h++")
+
+
 def iter_c_files(paths):
+    """Every file to read. A file NAMED is read whatever it is called: skipping
+    it for its extension reported nothing, and nothing reads as clean."""
     for p in paths:
-        if os.path.isfile(p) and p.endswith((".c", ".h")):
+        if os.path.isfile(p):
             yield p
         elif os.path.isdir(p):
             for root, _d, files in os.walk(p):
                 for f in files:
-                    if f.endswith((".c", ".h")):
+                    if f.lower().endswith(C_SOURCE_EXTS):
                         yield os.path.join(root, f)
 
 
-def run(paths, as_json, strict):
-    all_hits, by_cat = [], {}
-    for path in sorted(set(iter_c_files(paths))):
+def refusal(paths, files):
+    """Why this run cannot report, or None: a scan of nothing is not a clean
+    scan (LESSONS #69)."""
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        return f"no such path: {', '.join(missing)} — nothing there was scanned"
+    if not files:
+        return (f"read 0 files under {', '.join(paths)} (looked for "
+                f"{' '.join(C_SOURCE_EXTS)}): a scan of nothing is not a clean scan")
+    return None
+
+
+def run(paths, as_json, strict, inventory=()):
+    all_hits, by_cat, recursion = [], {}, []
+    files = sorted(set(iter_c_files(paths)))
+    why = refusal(paths, files)
+    if why:
+        print(f"error: {why}", file=sys.stderr)
+        return 2
+    for path in files:
         try:
             src = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            continue
+        except OSError as e:
+            print(f"error: cannot read {path}: {e}", file=sys.stderr)
+            return 2
         for h in scan_text(src):
             h["file"] = path
             all_hits.append(h)
             by_cat[h["category"]] = by_cat.get(h["category"], 0) + 1
+        if "recursion" in inventory:
+            for f in recursion_inventory(_blank_literals(_mask_c_comments(src))):
+                f["file"] = path
+                recursion.append(f)
 
     if as_json:
-        print(json.dumps({"total": len(all_hits), "by_category": by_cat, "hits": all_hits}, indent=2))
+        out = {"files_read": len(files), "total": len(all_hits), "by_category": by_cat,
+               "hits": all_hits}
+        if "recursion" in inventory:
+            out["inventory"] = {"recursion": recursion}
+        print(json.dumps(out, indent=2))
     else:
         for h in all_hits:
             print(f"{h['file']}:{h['line']}  [{h['category']}/{h['cwe']}]  {h['text']}")
-        print(f"\n{len(all_hits)} potential flaw site(s); by category:")
+        if "recursion" in inventory:
+            print("\nInventory (not flaws): functions on an unguarded call-graph cycle")
+            for f in recursion:
+                print(f"{f['file']}:{f['line']}  {f['function']} (cycle of {f['cycle_size']})")
+        print(f"\n{len(all_hits)} potential flaw site(s) in {len(files)} file(s) read; by category:")
         for cat, n in sorted(by_cat.items(), key=lambda kv: -kv[1]):
             print(f"    {n:4}  {cat}")
         print("\nTriage each: does the Rust port close it? Record confirmed fixes in DIVERGENCES.md.")
@@ -480,6 +912,82 @@ void bad(char *u, char *dynfmt, char **dst) {
     /* strcpy(x, y);  in a comment - must be ignored */
     /* printf(old_fmt);  commented-out format call - must be ignored */
     // fprintf(stderr, dynfmt, u);      commented-out too - must be ignored
+}
+'''
+
+
+# Each rule added in LESSONS #69, with the shape it was measured on (LPeg 0.12,
+# nmapdb, protocols.cc/services.cc) and the near miss it must NOT flag.
+SELF_TEST_NMAP = r'''
+static int opts_bad (lua_State *L) {
+  static const char *op[] = {"wait", "signal", "broadcast"};
+  return luaL_checkoption(L, 1, NULL, op);          /* unterminated-list */
+}
+static int opts_ok (lua_State *L) {
+  static const char *const ok[] = {"tcp", "udp", NULL};
+  luaL_argerror(L, 1, "invalid option");            /* SAFE: no specifier */
+  luaL_argerror(L, 1, "100%% sure");                /* SAFE: escaped percent */
+  return luaL_checkoption(L, 2, "tcp", ok);         /* SAFE: terminated */
+}
+static int bad_msg (lua_State *L) {
+  return luaL_argerror(L, 1, "device %s not found"); /* nonformatting-format */
+}
+typedef struct TTree { unsigned char tag; unsigned short key; int ps; } TTree;
+typedef struct Capture { const char *s; short idx; unsigned char kind; } Capture;
+static void *newtree (lua_State *L, int len) {
+  return lua_newuserdatauv(L, (len - 1) * sizeof(TTree), 1);  /* int-overflow-mul (Lua API) */
+}
+static void sizes (lua_State *L, int n, size_t *len) {
+  char *a = safe_malloc(n * sizeof(int));          /* int-overflow-mul (nbase) */
+  char *b = malloc(sizeof(TTree) * n);             /* int-overflow-mul: sizeof first */
+  char *c = malloc(*len);                          /* SAFE: a dereference, not a product */
+  char *d = malloc(sizeof(int) * 2 + MAXLEN);      /* SAFE: a constant product */
+  TTree *t = newtree(L, 2 * n - 1);                /* only with --alloc-func newtree:1 */
+}
+static void ports (const char *line, char *name, unsigned short *port, int *x) {
+  sscanf(line, "%127s %hu", name, port);           /* scanf-narrow-int */
+  sscanf(line, "%d 100%%hd", x);                    /* SAFE: %% escapes the h */
+}
+static void jumps (Instruction *code, int n) {
+  int i;
+  for (i = 0; i < n; i += sizei(&code[i])) {
+    if (code[i].i.code == IJmp) { code[i].i.code = INop; i--; }  /* index-rewind-in-stride-loop */
+  }
+  for (i = 0; i < n; i += 2) { if (code[i].i.code) i--; }       /* SAFE: constant stride */
+}
+static void init (lua_Integer ii, size_t len) {
+  size_t a = (size_t)(-ii);                         /* negation-to-unsigned */
+  size_t b = (size_t)(ii);                          /* SAFE: no negation */
+}
+static void keys (TTree *t, int idx, unsigned raw) {
+  t->key = addtoktable(L, idx);                     /* narrow-field-store */
+  t->key = 0;                                       /* SAFE: a constant */
+  t->key = (raw >> 4) & 0xffff;                     /* SAFE: masked to fit */
+}
+static void capidx (Capture *cap, int n) {
+  /* the guard must be no more than 3 lines away; keep the masked store above
+     out of its reach so each exemption is tested on its own */
+  luaL_argcheck(L, 0 <= n && n <= SHRT_MAX, 1, "invalid number");
+  cap->idx = n;                                     /* SAFE: range-checked just above */
+}
+static int mac (lua_State *L, const char *buf, const unsigned char *ubuf) {
+  int i = 0;
+  if (!isxdigit(buf[i])) return 0;                  /* ctype-signed-char */
+  if (!isxdigit((unsigned char)buf[i])) return 0;   /* SAFE: cast */
+  return isdigit(ubuf[0]);                          /* SAFE: unsigned char */
+}
+static int walk (TTree *tree) {                      /* recursion inventory: walk<->walk2 */
+  if (tree->tag) return walk2(tree);
+  return 0;
+}
+static int walk2 (TTree *tree) { return walk(tree + 1); }
+PUBLIC(int) exported(TTree *tree) { return exported(tree + 1); }   /* a macro-wrapped type */
+static void prose (lua_State *L) {
+  puts("malloc(n * w) and sscanf(a, \"%hu\", b)");     /* SAFE: a call named in a message */
+}
+static int guarded (TTree *tree, int depth) {        /* SAFE: depth guard */
+  if (depth > 200) return 0;
+  return guarded(tree + 1, depth + 1);
 }
 '''
 
@@ -577,6 +1085,86 @@ def _self_test():
     check("after a form feed, a hit shows its own line's text",
           [(h["line"], h["text"]) for h in ff] == [(3, "strcpy(d, s);")])
 
+    # LESSONS #69: nmap's rules. Each fires on its line and stays quiet on the
+    # near miss beside it.
+    src = SELF_TEST_NMAP
+    nm = scan_text(src)
+
+    def lines_of(cat):
+        return sorted({h["line"] for h in nm if h["category"] == cat})
+
+    def line_with(marker):
+        return next(i for i, l in enumerate(src.split("\n"), 1) if marker in l)
+
+    check("int-overflow-mul reads ALLOC_FUNCS: lua_newuserdatauv, safe_malloc, "
+          "and a sizeof-first malloc; not a dereference or a constant product",
+          lines_of("int-overflow-mul") == sorted([
+              line_with("int-overflow-mul (Lua API)"), line_with("int-overflow-mul (nbase)"),
+              line_with("sizeof first")]))
+    check("a file-local allocator is not in the default table",
+          line_with("--alloc-func newtree") not in lines_of("int-overflow-mul"))
+    saved = dict(ALLOC_FUNCS)
+    try:
+        extend_tables({"alloc_funcs": {"newtree": 1}})
+        check("--config/--alloc-func adds a target's allocator",
+              line_with("--alloc-func newtree") in
+              [h["line"] for h in scan_text(src) if h["category"] == "int-overflow-mul"])
+    finally:
+        ALLOC_FUNCS.clear(); ALLOC_FUNCS.update(saved); _compile_tables()
+    check("scanf-narrow-int flags %hu and not an escaped %%h",
+          lines_of("scanf-narrow-int") == [line_with('"%127s %hu"')])
+    check("index-rewind-in-stride-loop flags i-- under a variable stride only",
+          lines_of("index-rewind-in-stride-loop") == [line_with("index-rewind-in-stride-loop")])
+    check("negation-to-unsigned flags (size_t)(-ii) only",
+          lines_of("negation-to-unsigned") == [line_with("negation-to-unsigned")])
+    check("narrow-field-store skips constants, masks and range-checked stores",
+          lines_of("narrow-field-store") == [line_with("narrow-field-store")])
+    check("ctype-signed-char flags a plain char subscript, not a cast or unsigned char",
+          lines_of("ctype-signed-char") == [line_with("ctype-signed-char")])
+    inv = {f["function"] for f in recursion_inventory(_blank_literals(_mask_c_comments(src)))}
+    check("recursion inventory lists the unguarded cycle and not the guarded one",
+          inv == {"walk", "walk2", "exported"})
+    check("unterminated-list flags the list with no NULL, by name, and only it",
+          [h["text"] for h in nm if h["category"] == "unterminated-list"]
+          == ['luaL_checkoption(..., op) but op[] ends in "broadcast"'])
+    check("nonformatting-format flags the %s luaL_argerror prints as is, only",
+          lines_of("nonformatting-format") == [line_with("nonformatting-format")])
+
+    # LESSONS #69: what was READ. nmap's four worst .cc files, named, gave
+    # "0 potential flaw site(s)" and exit 0.
+    import contextlib, io, tempfile
+
+    def cli(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    with tempfile.TemporaryDirectory() as d:
+        bad = "void f(char *d, char *s) { strcpy(d, s); }\n"
+        for fn in ("engine.cc", "HEADER.HPP", "mod.cpp", "legacy.c", "notes.txt", "gen.inc"):
+            open(os.path.join(d, fn), "w").write(bad)
+        os.mkdir(os.path.join(d, "empty"))
+        rc, out, _ = cli(d, "--json")
+        got = json.loads(out)
+        check("a directory is walked for C++ as well as C, and no other file",
+              {os.path.basename(h["file"]) for h in got["hits"]}
+              == {"engine.cc", "HEADER.HPP", "mod.cpp", "legacy.c"} and got["files_read"] == 4)
+        rc, out, _ = cli(os.path.join(d, "gen.inc"))
+        check("a file named on the command line is read whatever its extension",
+              rc == 0 and "1 potential flaw site(s) in 1 file(s) read" in out)
+        rc, out, err = cli(os.path.join(d, "empty"))
+        check("a run that read no file is exit 2, not a clean scan",
+              rc == 2 and "read 0 files" in err and "potential flaw" not in out)
+        rc, out, err = cli(os.path.join(d, "legacy.c"), os.path.join(d, "renamed"))
+        check("a path that does not exist is exit 2, naming it",
+              rc == 2 and "renamed" in err and "potential flaw" not in out)
+        rec = os.path.join(d, "legacy.c")
+        open(rec, "w").write("int w(int *t)\n{\n  return w(t + 1);\n}\n")
+        rc, out, _ = cli(rec, "--inventory", "recursion")
+        check("--inventory recursion reports the cycle apart from the hits",
+              "w (cycle of 1)" in out and "0 potential flaw site(s)" in out)
+
     print("\nself-test:", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -586,6 +1174,11 @@ def main(argv=None):
     ap.add_argument("paths", nargs="*")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--strict", action="store_true", help="exit 1 if any hit (for a gate)")
+    ap.add_argument("--config", help="JSON extending the contract tables for this target")
+    ap.add_argument("--alloc-func", action="append", default=[], metavar="NAME[:ARG]",
+                    help="add an allocator whose ARG-th (0-based) argument is a size")
+    ap.add_argument("--inventory", action="append", default=[], choices=["recursion"],
+                    help="also list functions on an unguarded call-graph cycle")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:
@@ -594,7 +1187,17 @@ def main(argv=None):
         ap.print_usage(sys.stderr)
         print("error: give at least one PATH, or --self-test", file=sys.stderr)
         return 2
-    return run(args.paths, args.json, args.strict)
+    try:
+        if args.config:
+            with open(args.config, encoding="utf-8") as f:
+                extend_tables(json.load(f))
+        for spec in args.alloc_func:
+            name, _, arg = spec.partition(":")
+            extend_tables({"alloc_funcs": {name: int(arg) if arg else 0}})
+    except (OSError, ValueError, TypeError, IndexError, AttributeError) as e:
+        print(f"error: contract tables: {e}", file=sys.stderr)
+        return 2
+    return run(args.paths, args.json, args.strict, args.inventory)
 
 
 if __name__ == "__main__":

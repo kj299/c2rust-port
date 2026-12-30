@@ -1,0 +1,9 @@
+# The toolchain this port builds, formats and lints with, locally and in CI: a
+# floating `stable` turns CI red on code nobody touched the day a release lands
+# (LESSONS #68). To move it: change the channel, run `cargo fmt --all` and
+# clippy, commit the result with the bump. Nightly tools (miri, cargo-fuzz, the
+# sanitizers) must say `cargo +nightly ...`: this file overrides every default.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

@@ -67,6 +67,8 @@ jobs:
     # check-kit's gate-mutation sweep, so this is ~3x headroom and still a ceiling.
     # (The cJSON cargo-fuzz step added ~3 minutes on 2026-10-17: install, build,
     # 2 x 30s. Still inside it.)
+    # (2026-12-29: the scaling and copies gates took check-kit from about 7 to 11
+    # minutes on 4 cores, nearly all of it the sweep. Raise this if the headroom goes.)
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

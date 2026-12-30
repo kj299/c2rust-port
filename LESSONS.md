@@ -3017,3 +3017,231 @@ points.)*
   `cargo +nightly`, which overrides the file.
 - **Section amended:** rust-toolchain.toml; .github/workflows/check-kit.yml ·
   gates.
+
+---
+
+## 069. The scanner had never read a C++ file, and the copy that fixed it kept the fix
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port's copy of this kit, compared with this one
+- **What happened:** `scan_c_flaws.py` read `.c` and `.h` and nothing else.
+  Pointed at nmap's C++ core, 51 `.cc` files, it printed `0 potential flaw
+  site(s)` and passed. The nmap line fixed that on 2026-07-10 (its entry 006),
+  and later added seven rules measured on real flaws, a table of allocators,
+  and a recursion inventory (its entries 032 and 050). None of it came back, so
+  for five months the kit the next port would copy still called a C++ codebase
+  clean. A misspelt directory passed the same way. Bringing the recursion
+  inventory here showed a gap in it too: a function whose return type is wrapped
+  in a macro, `CJSON_PUBLIC(cJSON_bool) name(...)`, was not seen as one, so it
+  missed `cJSON_Compare`, the function whose recursion is exponential (#067).
+- **The rule.** A scanner says how much it read, and reading nothing is an
+  error. A clean result from a tool that skipped the input looks the same as
+  one from a tool that read it.
+- **Kit change:** the nmap rules, tables and `--inventory recursion` are here;
+  the report ends with the number of files read; a missing path, an unreadable
+  file, or none read is exit 2; a file named on the command line is read
+  whatever its extension; macro-wrapped definitions are recognised. The
+  docstring lists what no rule here can find.
+- **Section amended:** harnesses/c-flaw-scan/scan_c_flaws.py;
+  skills/porting-kit-cflaw-scan/SKILL.md; skeleton/FLAW-SCAN.md.
+
+---
+
+## 070. No gate compared cost, so a port could match every answer and still be a denial of service
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port (its entries 040 and 059), and cJSON
+- **What happened:** Nine of the roughly fifteen review findings in one nmap
+  milestone were resource defects, found by reading while every gate was green.
+  The kit had a rule (#057) and a ratio at one size (`perf_gate.py`), and
+  neither can see growth. The nmap line wrote `scale_check.py` for it. Imported
+  and tried on known programs, its estimator was wrong in both directions: it
+  fitted successive differences, so noise and start-up read as n^2.00 on time
+  that merely doubled, and as n^0.25 on a linear program. Rebuilt, and run on
+  nine sizes of cJSON input, it found one real cost: `cJSON_Compare` on objects
+  is quadratic in the number of keys, in the C (n^1.78 measured) and in the port
+  (n^2.19). 9,000 keys take 0.27 s and 0.5 s.
+- **The rule.** For each size an attacker controls, declare how cost may grow,
+  and measure it. A bound nobody declared cannot be broken, and a measurement
+  lost in start-up time is not a pass.
+- **Kit change:** `scale_check.py`, a control in `CLAUDE.md`'s table, so every
+  port's gate and the CI template must run it; it subtracts start-up measured at
+  a small size, and fails a run too short to judge. `check_threat_model.py`
+  requires a "Resource bounds" section. A port that syncs this kit must add
+  that section and its runs. cJSON's gate has nine; the quadratic compare is
+  declared there, not fixed.
+- **Section amended:** harnesses/scaling/scale_check.py; RESOURCE-BOUNDS.md;
+  harnesses/threat-model/check_threat_model.py; skeleton/THREAT-MODEL.md;
+  skeleton/check.sh; harnesses/ci/porting-ci.template.yml; CLAUDE.md;
+  SECURITY-CHECKLIST.md; ports/cjson/oracle/gen_scale.py; ports/cjson/check.sh.
+
+---
+
+## 071. A mutant that ran out of time was counted as caught
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port (its entries 044, 054 and 055), and this kit's
+  `mutate_port.py`
+- **What happened:** The nmap line's sabotage runs miscounted three ways: a
+  stale build tested the wrong code, a timeout read as a failure, and a mutant
+  was "caught" by a case that had nothing to do with it. This kit's runner
+  already refused the first. It accepted the other two: any nonzero exit was a
+  kill, a timeout's included, and any red gate was enough.
+- **The rule.** A kill is a judgement by the case the mutant was written to
+  test. A gate that never answered did not judge, and another case's failure
+  says nothing about this one.
+- **Kit change:** two verdicts that fail the run: HUNG, when only timeouts
+  noticed the mutant and it does not say `hang = true`, and WRONG-CASE, when no
+  red gate printed what the mutant's `expect` names.
+- **Section amended:** harnesses/port-mutation/mutate_port.py;
+  skills/porting-kit-module/SKILL.md; MATRIX-CHECKLIST.md.
+
+---
+
+## 072. "They differ" and "I could not tell" had the same exit code
+
+- **Date:** 2026-12-29
+- **Codebase:** the lsof port, the nmap port (its entry 011), and this kit's
+  differentials
+- **What happened:** `diff_run.py` exited 1 for a divergence, for a missing
+  binary, and for a crash of its own (a directory given as `--oracle` is
+  executable, and raised PermissionError). `mutate_port.py` was told that 2
+  means trouble with the harness, and no run ever returned 2, so a broken setup
+  killed every mutant. The other half is worse because it is green: two
+  `/bin/true` compared as MATCH on every case that expected no output. It had
+  happened in the lsof port, whose fixtures slept for ten minutes: a slow run
+  took twelve, and from then on both binaries found nothing and agreed. In
+  cJSON's matrices, 102 cases are silent on both sides. All but two are declared
+  rejections; the two now say so.
+- **The rule.** A comparison has three answers: same, different, and not
+  judged. Give the third its own exit code, and do not take two empty outputs
+  for agreement unless the case says that silence is the answer.
+- **Kit change:** `run_cli` turns a refusal or a crash into exit 2, and the
+  golden, library, driver, fuzz and performance harnesses use it; both binaries
+  must be executable files; the case key `silent`, with verdicts SILENT and
+  NOT-SILENT; `--fixture-check CMD` before the first case and after the last.
+  A port that syncs this will have to mark its deliberately silent cases.
+- **Section amended:** harnesses/differential/diff_run.py;
+  skills/porting-kit-oracle/SKILL.md; MATRIX-CHECKLIST.md;
+  ports/cjson/oracle/gen_corpus.py.
+
+---
+
+## 073. The tracker cannot show the module nobody added to it
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port (its entries 021 and 027)
+- **What happened:** Code landed in files that `progress.json` did not name, and
+  the table went on saying that every module was gated. Every check read the
+  table; none read the source.
+- **The rule.** Check a list of what is covered against the thing it lists.
+- **Kit change:** `progress.py drift --src DIR` fails on a source file that no
+  module claims, by name or in `files`, and on a name with no file; an exemption
+  needs a reason in `not_modules`. cJSON's gate and the skeleton's run it.
+- **Section amended:** harnesses/progress/progress.py; skeleton/check.sh;
+  ports/cjson/check.sh; skills/porting-kit-module/SKILL.md.
+
+---
+
+## 074. CI that did not run looks like CI that passed
+
+- **Date:** 2026-12-29
+- **Codebase:** the lsof and nmap ports' CI, and this kit's template
+- **What happened:** A milestone of nineteen commits merged in the nmap port
+  with no CI run at all (its entry 042), and Actions were off in the lsof
+  repository from 2026-11-29 to 2026-12-26. No red mark appeared either time.
+  Smaller holes of the same kind were in the template. The fuzz crate is its own
+  workspace, so no build job compiled it. Path filters left out files the gates
+  read. Code behind a feature was never linted. With a pinned
+  `rust-toolchain.toml` (#068), plain `cargo fuzz` runs on the pinned stable,
+  which cannot build it. And each push to a pull request ran everything twice.
+- **The rule.** Read the absence of a check as a failure. When a retrospective
+  looks at merged work, it lists the check runs on each commit.
+- **Kit change:** the template builds the fuzz crate first, with
+  `cargo +nightly fuzz`; installs the pinned toolchain; passes `--all-features`;
+  runs on pushes to main and on pull requests, with wider paths and a manual
+  trigger. The audit skill lists commits with no check run. The nmap line's
+  `ci_local.py`, which would prove a local run of the CI jobs, is deferred
+  (`COPIES.toml`), so nothing here enforces this rule.
+- **Section amended:** harnesses/ci/porting-ci.template.yml; skeleton/check.sh;
+  skills/porting-kit-audit/SKILL.md; harnesses/fuzz/gen_fuzz_target.sh.
+
+---
+
+## 075. What every case shares, no case tests
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port (its entries 007, 013, 020, 028, 029, 033, 034,
+  047 and 057)
+- **What happened:** Two defects lived for milestones because every matrix row
+  passed `-p` and `-oX -`: a UDP scan used the TCP port list, and the terminal
+  report vanished when a file was also written. A gate script's own `-Pn` hid a
+  third. Two installed versions of `nmap-services` looked like a sorting bug,
+  and nearly had a correct sort changed to match. A listener with a queue of 16
+  that nothing drained failed the case that came after enough others. A golden
+  recorded how many addresses `localhost` had on the machine that made it, and
+  another recorded an answer that the C reads from past the end of an array.
+- **The rule.** Look for what is the same in every row: a flag, a data file, a
+  fixture, a host. It is an input that the matrix does not vary.
+- **Kit change:** documentation only: a section in `MATRIX-CHECKLIST.md`, and
+  the oracle and flaw-scan skills point at it.
+- **Section amended:** MATRIX-CHECKLIST.md; skills/porting-kit-oracle/SKILL.md;
+  skills/porting-kit-cflaw-scan/SKILL.md.
+
+---
+
+## 076. Porting rules the nmap line paid for
+
+- **Date:** 2026-12-29
+- **Codebase:** the nmap port (its entries 008 to 010, 012, 014, 017, 018, 030,
+  037, 039, 041, 043 and 053)
+- **What happened:** One entry for a group of small rules, each from a defect
+  that every gate had passed or could not see:
+  - a parser of bytes, ported through `&str`, panicked on the first multibyte
+    character (012);
+  - a `break` for "should not happen" in a scheduling loop dropped work that was
+    still outstanding (014);
+  - a capture thread, spiked for speed, could not be stopped while the link was
+    idle, and the mock it was tested against could (017);
+  - the FFI layer was planned as hand-written `unsafe` when maintained safe
+    crates covered it (018), and a crate trusted for its own list of what it
+    implements got several functions wrong (043);
+  - Miri cannot run real I/O, and ThreadSanitizer reports races inside an async
+    runtime's own scheduler (008, 010);
+  - OpenSSL, and RFC 8032's own reference code, accept forged signatures made
+    with a small-order key (037);
+  - Miri run on one crate passed, and CI's run on all of them did not (030);
+  - a crash file put down to a leftover mutant was real (039);
+  - fixes made after a review held two new defects of the eight a second review
+    found (053).
+- **The rule.** Each is a line in the step where it applies.
+- **Kit change:** documentation only. No harness checks any of these.
+- **Section amended:** PLAYBOOK.md · Phases 0 and 4; SECURITY-CHECKLIST.md;
+  skeleton/SPIKE.md; skills/porting-kit-module/SKILL.md;
+  skills/porting-kit-kickoff/SKILL.md.
+
+---
+
+## 077. The step that reads "every copy" had no list of the copies
+
+- **Date:** 2026-12-29
+- **Codebase:** this kit, and its copies in the lsof and nmap repositories
+- **What happened:** #045 found that fixes stay in the copy of the kit a port
+  vendors, and added step 4c to the retrospective: compare with every copy. It
+  was then run for the lsof copy, several times, and never for nmap's, because
+  nothing said that nmap's existed. By this retrospective that copy had 54
+  entries nobody here had read, the scanner fix (#069) among them. The nmap line
+  had met the same thing one level down (its entry 019): a lesson written in the
+  port's backlog, "worth a LESSONS entry", stayed there for nine pull requests.
+- **The rule.** A step that says "every" needs a list, and the list needs a
+  check.
+- **Kit change:** `harnesses/lessons/COPIES.toml` names each copy, the commit it
+  was read at, and a disposition for each lesson it learned: brought here, known
+  already, not applicable, or deferred with the reason. `check_copies.py` holds
+  the file to its form in `check-kit`, and with `--copy NAME=PATH` to the copy
+  itself. `check-kit` cannot see the other repositories, so a stale file still
+  passes there; it prints how long ago each copy was read. The lsof entries up
+  to 086 have one disposition between them, because they were compared before
+  this file existed.
+- **Section amended:** harnesses/lessons/check_copies.py;
+  PROMPTS/90-retrospective.md; skills/porting-kit-retrospective/SKILL.md.

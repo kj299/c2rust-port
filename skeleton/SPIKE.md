@@ -42,6 +42,14 @@ Reasons a `read` row is fine: the behavior is a compile-time property, the
 platform to run it on is not available here, or the hazard is a *design*
 observation rather than a claim about what the code does.
 
+## Can it be stopped?
+
+For anything that blocks or holds a resource, the spike's gate includes teardown:
+stopped while idle, cleanly, within a stated time. If a stand-in replaces the
+real call, it must block *and unblock* the way the real one does (LESSONS #76:
+the nmap line's capture thread met every criterion written for it, all of them
+about throughput, and hung on shutdown).
+
 ## The API-shape decision this forces
 
 Where the C's signature encodes an invariant it does not check, say so, and say

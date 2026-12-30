@@ -330,7 +330,8 @@
     "mods": [
       "minify"
     ],
-    "expect_absent": "never"
+    "expect_absent": "never",
+    "silent": true
   },
   {
     "name": "minify-string-verbatim",

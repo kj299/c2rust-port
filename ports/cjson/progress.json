@@ -1,4 +1,30 @@
 {
+  "files": {
+    "alloc-node": [
+      "core/src/value.rs"
+    ],
+    "buffer-plumbing": [
+      "core/src/print.rs"
+    ],
+    "dom": [
+      "core/src/dom.rs"
+    ],
+    "entry-minify": [
+      "core/src/minify.rs"
+    ],
+    "recursive-core": [
+      "core/src/parse.rs"
+    ],
+    "scalar-parse": [
+      "core/src/num.rs"
+    ],
+    "string-parse": [
+      "core/src/string.rs"
+    ],
+    "utils-pointer": [
+      "core/src/utils.rs"
+    ]
+  },
   "modules": {
     "alloc-node": "unsafe_audited",
     "buffer-plumbing": "unsafe_audited",
@@ -18,5 +44,8 @@
     "utils-patch": "unsafe_audited",
     "utils-pointer": "unsafe_audited",
     "utils-sort": "unsafe_audited"
+  },
+  "not_modules": {
+    "core/src/modes.rs": "the driver's modes: what both sides are asked, not code ported from cJSON"
   }
 }

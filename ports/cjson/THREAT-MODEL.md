@@ -30,6 +30,22 @@ validation priorities.
 | `cJSON_InitHooks` custom allocator | caller (operator-ish) | **semi-trusted**, but global mutable state | **not ported** — dropped (DIVERGENCES.md `custom-allocator-dropped`; `out-of-scope` in API-COVERAGE.md). The port uses Rust's global allocator unconditionally; there is no `alloc` module |
 | numeric locale (`localeconv`) | process environment | trusted-ish | `parse_number`/`print_number` (module 2) |
 
+## 2b. Resource bounds
+
+One row per size axis, each a `scale` line in check.sh step 3b, judged on wall
+clock and peak RSS against the exponent here and against the C's own (LESSONS #70).
+
+| Size axis | Modes | Time | Memory | Note |
+|---|---|---|---|---|
+| numbers in one array | print, dup-eq | n^1 | n^1 | |
+| bytes of one string | print | n^1 | n^1 | |
+| blanks and comments | minify | n^1 | n^1 | |
+| distinct keys in one object | print, sort | n^1 | n^1 | sort is n log n |
+| operations in one patch | patch | n^1 | n^1 | appends to one array |
+| distinct keys in one object | dup-eq (`cJSON_Compare`) | **n^2** | n^1 | as in C: each key is found by a scan. 9,000 keys take 0.5 s (C 0.27 s), measured 2026-12-29, so 90,000 would take near a minute. A caller comparing untrusted objects must bound their width |
+| objects nested in objects | dup-eq (`cJSON_Compare`) | n^1 | n^1 | the C is 2^depth here (DIVERGENCES.md `compare-exponential-nesting`), so it is not run |
+| nesting depth | every parse | — | — | rejected at 1000 |
+
 ## 3. Privilege transitions
 
 **None.** cJSON makes no syscalls, spawns nothing, needs no privilege, and drops

@@ -45,14 +45,16 @@ per-module control ledger the phases refer to.
 - **Classify the FFI/syscall surface by failure mode** (LESSONS #1). For each
   external call the port will make, record three properties: can it **block
   indefinitely** (→ needs a timeout / worker thread / a design that avoids it),
-  does it need **privilege**, does its behavior **vary by OS/version**? This is
-  what makes Phase 1's "spike the scary module" rule actually fire. The winlsof
+  does it need **privilege**, does its behavior **vary by OS/version**? And does a
+  vetted safe crate wrap it already (LESSONS #76)? This is what makes Phase 1's "spike the scary module" rule actually fire. The winlsof
   hang cost seven commits precisely because `NtQueryObject`'s blocking behavior
   was never classified up front — the spike-first rule can't trigger on a hazard
   no one wrote down.
 - Write a one-page **threat model**: trust boundaries (untrusted input, privilege
-  transitions, IPC, parsing of external data), and what "secure" means for this
-  tool. `skeleton/THREAT-MODEL.md` is the template.
+  transitions, IPC, parsing of external data), what "secure" means for this tool,
+  and how cost may grow with each size an attacker controls (its §2b, gated by
+  `scale_check.py`; [`RESOURCE-BOUNDS.md`](RESOURCE-BOUNDS.md), LESSONS #70).
+  `skeleton/THREAT-MODEL.md` is the template.
 
 **Entry criteria:** access to the C source and its build.
 **Exit criteria:** module inventory table exists; C-flaw scan run and triaged;
@@ -249,7 +251,8 @@ Then the loop — each step is a CI-enforced gate:
 1. **Port** into `core` (or a safe wrapper in `sys`). Translate C idioms to Rust:
    the "call-twice-for-size" buffer dance → a growing `Vec` with length checks;
    pointer arithmetic over structs → slices + `repr(C)` with bounds; unions/FAMs →
-   audited casts with a `// SAFETY:` proof; integer math → checked/`saturating`.
+   audited casts with a `// SAFETY:` proof; integer math → checked/`saturating`;
+   a parser that reads bytes → `&[u8]`, never `&str` (LESSONS #76).
 
    **When you drop C machinery as "subsumed by a safer construct", name the
    entry points that make it redundant** (LESSONS #41). That claim is quantified
@@ -283,7 +286,7 @@ Then the loop — each step is a CI-enforced gate:
    **mutate the rules you just wrote** (LESSONS #58): one plausible wrong version
    of each, committed as a mutants file and run with
    `harnesses/port-mutation/mutate_port.py`. A mutant no case kills is a case
-   that checks nothing.
+   that checks nothing, and a timeout is not a kill (LESSONS #71).
 3. **Fuzz** the module's parse/input surface (`harnesses/fuzz/gen_fuzz_target.sh`
    scaffolds a `cargo-fuzz` target). Any crash/panic on untrusted input is a
    release blocker. Where a C oracle exists, also run **differential fuzzing**

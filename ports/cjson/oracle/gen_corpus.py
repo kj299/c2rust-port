@@ -81,7 +81,8 @@ MATRIX = [
     # #338 regression: an unterminated block comment must NOT OOB — the fixed C
     # yields empty output safely.
     case("minify-unterminated-block", "minify", "/* never closed", 0,
-         mods=("minify",), expect_absent="never"),
+         # Both sides print nothing here, on purpose (LESSONS #72).
+         mods=("minify",), expect_absent="never", silent=True),
 
     case("minify-string-verbatim", "minify", '{ "a b" : "c d" }', 0,
          mods=("minify",), expect_contains='{"a b":"c d"}'),
@@ -283,10 +284,10 @@ def main():
     # match the C; the ~escape patch cases are LEDGERED divergences — the port
     # FIXES the C's decode_pointer_inplace bug (DIVERGENCES.md). `mods` tags the
     # three utils modules (pointer / patch / sort).
-    def ucase(name, mode, a, b, mods, rc=0):
+    def ucase(name, mode, a, b, mods, rc=0, **extra):
         stdin = a if b is None else a + "\n" + b
         return {"name": name, "args": [mode], "stdin": stdin,
-                "expect_rc": rc, "mods": list(mods)}
+                "expect_rc": rc, "mods": list(mods), **extra}
     utils = [
         # -- JSON Pointer (faithful, incl. correct ~escape in GET) --
         ucase("u-ptr-key", "ptr", "/a", '{"a":1,"b":2}', ["utils-pointer"]),
@@ -302,7 +303,8 @@ def main():
         # over an unported surface (LESSONS #34). --
         ucase("u-findptr-array", "findptr", "/a/1", '{"a":[10,20],"b":1}', ["utils-pointer"]),
         ucase("u-findptr-key", "findptr", "/a", '{"a":[10,20]}', ["utils-pointer"]),
-        ucase("u-findptr-root", "findptr", "", '{"a":1}', ["utils-pointer"]),
+        ucase("u-findptr-root", "findptr", "", '{"a":1}', ["utils-pointer"],
+              silent=True),  # the root's pointer IS the empty string
         ucase("u-findptr-escaped", "findptr", "/a~1b", '{"a/b":7}', ["utils-pointer"]),
         ucase("u-findptr-tilde", "findptr", "/a~0b", '{"a~b":7}', ["utils-pointer"]),
         ucase("u-findptr-missing", "findptr", "/zz", '{"a":1}', ["utils-pointer"]),
